@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>PLaMo 3 Translate</title>
 <style>
   :root {
@@ -64,6 +64,8 @@
     line-height: 1;
     flex: 0 0 auto;
   }
+  .dir-tabs { display: none; }
+  #modelBadge { display: none; }
   #menuPanel {
     position: absolute;
     top: 40px;
@@ -235,10 +237,6 @@
   /* The highlight mirror MUST have a definite height, otherwise it grows to
      its content and scrollTop is stuck at 0 while the textarea scrolls. */
   .io-out .mirror { height: 100%; }
-  .fitBtn { display: none; }
-  @media (max-width: 700px) {
-    .fitBtn { display: inline-block; padding: 2px 6px; font-size: 0.7rem; border-radius: 6px; }
-  }
   textarea {
     flex: 1;
     resize: none;
@@ -260,40 +258,112 @@
   .io-out textarea { min-height: 0; }
 
   @media (max-width: 900px) {
-    .topbar { padding: 4px 8px 0; }
-    .boards { flex-direction: column; overflow-y: auto; padding: 4px 8px 4px; gap: 6px; }
-    .board { flex: 1 1 0; min-height: 340px; }
-    .board-body { flex: 1; min-height: 0; gap: 4px; padding: 6px; }
-    .io { flex: 0 0 auto; }
-    .io-src { height: calc(5.8em + 28px); }
-    .io-out { flex: 1 1 0; min-height: 0; }
-    .resize-handle { height: 14px; }
-    .io .label { padding: 3px 6px; font-size: 0.72rem; }
-    .io-src .label button, .io-out .label button { font-size: 0.7rem; padding: 3px 6px; }
-    /* input ~3 lines; the result takes the rest of the panel */
-    textarea { line-height: 1.5; font-size: 15px; padding: 8px 10px; }
-    .io-src .field textarea, .io-src .mirror {
-      font-size: 15px; line-height: 1.5; padding: 8px 10px;
+    body { height: 100vh; height: 100dvh; overflow: hidden; }
+    .topbar {
+      flex-wrap: wrap;
+      padding: calc(6px + env(safe-area-inset-top)) 10px 4px;
+      gap: 6px 8px;
+      min-height: 0;
     }
-    .io-out textarea, .io-out .mirror { flex: 1 1 auto; height: auto; min-height: 80px; font-size: 15px; line-height: 1.5; padding: 8px 10px; }
-    .io-out .mirror { height: 100%; min-height: 0; }
-    .boards.fit .io-out .field textarea, .boards.fit .io-out .mirror { height: 6em; min-height: 6em; flex: 0 0 auto; }
-    .boards.fit .board { flex: 0 0 auto; }
+    .dir-tabs {
+      display: flex;
+      flex: 1 1 auto;
+      background: var(--pane);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 3px;
+    }
+    .dir-tab {
+      flex: 1 1 0;
+      min-height: 36px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 0.88rem;
+      font-weight: 600;
+      padding: 6px 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      position: relative;
+    }
+    .dir-tab.active { background: var(--accent); color: var(--accent-text); }
+    .tab-dot { display: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; }
+    .dir-tab.has-update:not(.active) .tab-dot, .dir-tab.translating:not(.active) .tab-dot { display: inline-block; }
+    .dir-tab.translating:not(.active) .tab-dot { animation: tabPulse 1.1s ease-in-out infinite; }
+    @keyframes tabPulse { 0%,100% { opacity: .35; transform: scale(.8); } 50% { opacity: 1; transform: scale(1.15); } }
+    #menuBtn { display: inline-flex; align-items: center; gap: 6px; min-height: 42px; padding: 6px 12px; border-radius: 10px; }
+    #modelBadge { display: inline; font-size: 0.78rem; font-weight: 600; color: var(--muted); }
+    #modelBadge:empty { display: none; }
+    #status { order: 3; flex: 1 0 100%; white-space: normal; line-height: 1.35; padding: 2px 4px; font-size: 0.78rem; }
+    #status:empty { display: none; }
+    .boards { flex-direction: column; overflow: hidden; padding: 6px 10px calc(10px + env(safe-area-inset-bottom)); gap: 0; }
+    .board { display: none; flex: 1 1 0; min-height: 0; background: transparent; border: 0; border-radius: 0; overflow: visible; }
+    .board.active { display: flex; }
+    .board-body { padding: 0; gap: 0; flex: 1 1 0; min-height: 0; }
+    .io { background: var(--pane); border: 1px solid var(--border); border-radius: 12px; }
+    .io-src { flex: 0 0 38%; height: auto; min-height: 128px; }
+    .io-out { flex: 1 1 0; min-height: 120px; }
+    .resize-handle { height: 20px; }
+    .resize-handle::after { width: 44px; height: 4px; }
+    textarea, .io-src .field textarea, .io-src .mirror, .io-out textarea, .io-out .mirror {
+      font-size: 16px;
+      line-height: 1.55;
+      padding: 10px 12px;
+    }
+    .io-src .field textarea, .io-src .mirror, .io-out .field textarea, .io-out .mirror { height: 100%; min-height: 0; }
+    .io .label { padding: 6px 8px; gap: 8px; font-size: 0.82rem; }
+    .io-src .label .name, .io-out .label .name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .io-src .label .pasteBtn, .io-out .label .copyBtn {
+      min-width: 36px;
+      min-height: 36px;
+      padding: 4px 8px;
+      font-size: 1.05rem;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 8px;
+    }
+    .io-src .label .translateBtn { min-height: 36px; padding: 6px 14px; font-size: 0.85rem; border-radius: 8px; }
+    #menuPanel {
+      position: fixed;
+      top: calc(54px + env(safe-area-inset-top));
+      right: 10px;
+      left: auto;
+      min-width: 240px;
+      max-width: calc(100vw - 20px);
+      padding: 14px;
+      gap: 12px;
+      border-radius: 12px;
+    }
+    #menuPanel select { font-size: 16px; min-height: 40px; width: 100%; }
+    #menuPanel .modelctl { width: 100%; }
+    #menuPanel .modelctl button { flex: 1 1 0; min-height: 40px; }
+    #menuPanel .autolabel { min-height: 36px; font-size: 0.95rem; gap: 10px; }
+    #menuPanel .autolabel input { width: 20px; height: 20px; }
+  }
+  @media (max-width: 900px) and (max-height: 460px) {
+    body { height: auto; min-height: 100dvh; overflow-y: auto; }
+    .board.active { min-height: 360px; }
   }
   @media (max-width: 400px) {
-    /* Keep Clear / Paste / Translate fully visible on small phones. */
     .io-src .label .count, .io-out .label .count { display: none; }
-    .io-src .label button, .io-out .label button { padding: 3px 5px; font-size: 0.68rem; }
-    .io-src .label .translateBtn { padding: 4px 8px; }
-    .io-src .label .pasteBtn { padding: 2px 5px; font-size: 0.95rem; }
-    .io-out .label .copyBtn { padding: 2px 5px; font-size: 0.95rem; }
+    .io-src .label .name, .io-out .label .name { margin-right: auto; }
   }
 </style>
 </head>
 <body>
 <div class="topbar">
+  <div class="dir-tabs" role="tablist" aria-label="Translation direction">
+    <button class="dir-tab active" role="tab" aria-selected="true" data-board="ja-en" type="button">JA → EN<span class="tab-dot" aria-hidden="true"></span></button>
+    <button class="dir-tab" role="tab" aria-selected="false" data-board="en-ja" type="button">EN → JA<span class="tab-dot" aria-hidden="true"></span></button>
+  </div>
   <span id="status" role="status"></span>
-  <button id="menuBtn" title="Model, server and options" aria-label="Open menu">☰</button>
+  <button id="menuBtn" title="Model, server and options" aria-label="Open menu"><span id="modelBadge"></span><span aria-hidden="true">☰</span></button>
 </div>
 <div id="menuPanel">
   <span class="modelctl">
@@ -319,7 +389,7 @@
 </div>
 
 <main class="boards">
-  <section class="board" id="ja-en" data-target="en">
+  <section class="board active" id="ja-en" data-target="en">
     <div class="board-body">
       <div class="io io-src">
         <div class="label">
@@ -387,21 +457,40 @@ const autoReverse = $("autoReverse"), syncScroll = $("syncScroll"), highlightSyn
 const menuBtn = $("menuBtn"), menuPanel = $("menuPanel");
 menuBtn.addEventListener("click", () => menuPanel.classList.toggle("open"));
 document.addEventListener("click", (e) => {
-  if (menuPanel.classList.contains("open") && !menuPanel.contains(e.target) && e.target !== menuBtn) menuPanel.classList.remove("open");
+  if (menuPanel.classList.contains("open") && !menuPanel.contains(e.target) && !menuBtn.contains(e.target)) menuPanel.classList.remove("open");
 });
-// A Fit/Full switch in each result label shrinks short results so no scrolling is needed (CSS shows it on phones only).
-document.querySelectorAll('.io-out .label').forEach(label => {
-  const b = document.createElement('button');
-  b.className = 'fitBtn';
-  b.textContent = 'Fit';
-  b.title = 'Toggle compact result height';
-  b.addEventListener('click', () => {
-    const on = document.querySelector('.boards').classList.toggle('fit');
-    document.querySelectorAll('.fitBtn').forEach(x => { x.textContent = on ? 'Full' : 'Fit'; });
-  });
-  label.appendChild(b);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") menuPanel.classList.remove("open");
 });
 const MODEL_LABEL = { "8b": "8B", "2b": "2B", "0.8b": "0.8B" };
+const modelBadge = $("modelBadge");
+const isMobile = () => window.matchMedia('(max-width: 900px)').matches;
+const tabFor = (board) => document.querySelector(`.dir-tab[data-board="${board.id}"]`);
+function updateModelBadge(model, running = true) {
+  modelBadge.textContent = running ? (MODEL_LABEL[model || modelSelect.value] || "") : "Off";
+}
+function setActiveBoard(id, persist = true) {
+  const board = document.getElementById(id) || document.getElementById('ja-en');
+  BOARDS.forEach(b => b.classList.toggle('active', b === board));
+  document.querySelectorAll('.dir-tab').forEach(tab => {
+    const active = tab.dataset.board === board.id;
+    tab.classList.toggle('active', active);
+    tab.setAttribute('aria-selected', String(active));
+    if (active) tab.classList.remove('has-update');
+  });
+  if (persist) {
+    try { localStorage.setItem('plamo-active-tab', board.id); } catch (_) {}
+  }
+  if (isMobile()) {
+    let saved = 0;
+    try { saved = Number(localStorage.getItem(srcHeightKey(board))); } catch (_) {}
+    if (saved > 0) applySrcHeight(board, saved, false);
+    requestAnimationFrame(() => board._updateHighlight && board._updateHighlight(q(board, '.source')));
+  }
+}
+document.querySelectorAll('.dir-tab').forEach(tab => {
+  tab.addEventListener('click', () => setActiveBoard(tab.dataset.board));
+});
 
 function setStatus(msg, kind) {
   status.textContent = msg;
@@ -441,6 +530,7 @@ async function refreshModelStatus() {
     const s = await apiGet("/api/status");
     if (s.model) modelSelect.value = s.model; else if (s.lastModel) modelSelect.value = s.lastModel;
     powerBtn.textContent = s.running ? "Stop" : "Start";
+    updateModelBadge(s.model || s.lastModel, s.running);
     return s;
   } catch (_) {
     setModelControlsEnabled(false);
@@ -456,6 +546,7 @@ async function switchModel(m) {
     const s = await apiPost("/api/switch", { model: m });
     powerBtn.textContent = s.running ? "Stop" : "Start";
     if (s.model) modelSelect.value = s.model;
+    updateModelBadge(s.model || m, s.running);
     setStatus("PLaMo 3 Translate " + MODEL_LABEL[m] + " is ready.", "ok");
   } catch (e) {
     setStatus("Could not switch model: " + e.message, "err");
@@ -473,6 +564,7 @@ async function togglePower() {
       abortAll();
       await apiPost("/api/stop", {});
       powerBtn.textContent = "Start";
+      updateModelBadge(modelSelect.value, false);
       setStatus("Model server stopped (model unloaded). Click Start to load it again.", "busy");
     } else {
       await switchModel(modelSelect.value);
@@ -491,6 +583,7 @@ async function restartModel() {
   try {
     const s = await apiPost("/api/restart", {});
     powerBtn.textContent = s.running ? "Stop" : "Start";
+    updateModelBadge(s.model || modelSelect.value, s.running);
     setStatus("Model server restarted.", "ok");
   } catch (e) {
     setStatus("Could not restart: " + e.message, "err");
@@ -527,8 +620,11 @@ async function translateBoard(board, autoTrigger = false) {
     return;
   }
 
+  if (isMobile() && !autoTrigger && document.activeElement === source) source.blur();
   board._controller = new AbortController();
   board._auto = autoTrigger;
+  const tab = tabFor(board);
+  if (tab) tab.classList.add('translating');
   button.textContent = "Stop";
   setStatus("Translating " + board.id + "…", "busy");
   output.value = "";
@@ -580,7 +676,10 @@ async function translateBoard(board, autoTrigger = false) {
         }
       }
     }
-    if (window.innerWidth <= 900) output.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (isMobile() && !board.classList.contains('active') && output.value.trim()) {
+      const doneTab = tabFor(board);
+      if (doneTab) doneTab.classList.add('has-update');
+    }
     // Round-trip verification: feed this result into the other panel once.
     if (autoReverse.checked && !board._auto) {
       const other = BOARDS.find(b => b !== board);
@@ -607,6 +706,7 @@ async function translateBoard(board, autoTrigger = false) {
   } finally {
     board._controller = null;
     board._auto = false;
+    if (tab) tab.classList.remove('translating');
     button.textContent = "Translate";
     updateCounts(board);
   }
@@ -628,7 +728,8 @@ async function copyTranslation(board) {
     output.setSelectionRange(0, 0);
   }
   button.textContent = copied ? "Copied!" : "Copy failed";
-  setTimeout(() => { button.textContent = "Copy translation"; }, 1500);
+  clearTimeout(button._copyTimer);
+  button._copyTimer = setTimeout(() => { button.textContent = "⧉"; }, 1500);
   if (copied) setStatus("Translation copied to the clipboard.", "ok");
 }
 
@@ -689,6 +790,7 @@ function syncMirrorScroll(el) {
 function paintMirror(el, highlightIndex) {
   const mirror = el.parentElement.querySelector('.mirror');
   const ranges = paraRanges(el.value);
+  if (el.clientWidth === 0) return;
   // Match the textarea's usable width so wrapping (and therefore the highlight) lines up.
   mirror.style.width = el.clientWidth + 'px';
   mirror.textContent = '';
@@ -737,11 +839,25 @@ function attachHighlight(board) {
   update(src);
 }
 highlightSync.addEventListener('change', () => BOARDS.forEach(b => b._updateHighlight(b.querySelector('.source'))));
-window.addEventListener('resize', () => BOARDS.forEach(b => {
-  const srcIo = q(b, '.io-src');
-  if (srcIo.style.height) applySrcHeight(b, parseFloat(srcIo.style.height));  // re-clamp after viewport change
-  else b._updateHighlight(b.querySelector('.source'));
-}));
+let lastMobile = isMobile();
+window.addEventListener('resize', () => {
+  const mobile = isMobile();
+  const crossed = mobile !== lastMobile;
+  lastMobile = mobile;
+  BOARDS.forEach(b => {
+    const srcIo = q(b, '.io-src');
+    if (crossed) {
+      srcIo.style.flex = '';
+      srcIo.style.height = '';
+      let saved = 0;
+      try { saved = Number(localStorage.getItem(srcHeightKey(b))); } catch (_) {}
+      if (saved > 0 && (!mobile || b.classList.contains('active'))) applySrcHeight(b, saved, false);
+    } else if (srcIo.style.height) {
+      applySrcHeight(b, parseFloat(srcIo.style.height));
+    }
+    b._updateHighlight(b.querySelector('.source'));
+  });
+});
 
 // Middle-click autoscroll keeps firing scroll events while the button is held. Syncing those
 // would drag the paired field along and make the two fields fight over scrollTop, so suppress it.
@@ -784,14 +900,16 @@ function attachScrollSync(board) {
 }
 
 // ----- draggable divider between Original and Translation --------------------
-const SRC_H_KEY = 'plamo-src-height-';
-function applySrcHeight(board, height) {
+const srcHeightKey = (board) => (isMobile() ? 'plamo-src-height-mobile-' : 'plamo-src-height-') + board.id;
+function applySrcHeight(board, height, save = true) {
   const srcIo = q(board, '.io-src');
   const body = q(board, '.board-body');
   const handle = q(board, '.resize-handle');
-  const minSrc = 70, minOut = 90;
+  if (body.clientHeight < 120) return;
+  const minSrc = isMobile() ? 100 : 70, minOut = isMobile() ? 100 : 90;
   const max = Math.max(minSrc, body.clientHeight - minOut - handle.offsetHeight - 16);
   const h = Math.max(minSrc, Math.min(max, height));
+  srcIo.style.flex = '0 0 auto';
   srcIo.style.height = h + 'px';
   // Fill the resized box instead of keeping the stylesheet's fixed 3-line height.
   [q(board, '.source'), q(board, '.io-src .mirror')].forEach(el => {
@@ -799,7 +917,9 @@ function applySrcHeight(board, height) {
     el.style.minHeight = '0';
   });
   if (board._updateHighlight) board._updateHighlight(q(board, '.source'));
-  try { localStorage.setItem(SRC_H_KEY + board.id, String(h)); } catch (_) {}
+  if (save) {
+    try { localStorage.setItem(srcHeightKey(board), String(h)); } catch (_) {}
+  }
 }
 function attachResizer(board) {
   const handle = q(board, '.resize-handle');
@@ -830,8 +950,8 @@ function attachResizer(board) {
     applySrcHeight(board, q(board, '.io-src').getBoundingClientRect().height + (e.key === 'ArrowDown' ? 16 : -16));
   });
   try {
-    const saved = Number(localStorage.getItem(SRC_H_KEY + board.id));
-    if (saved > 0) applySrcHeight(board, saved);
+    const saved = Number(localStorage.getItem(srcHeightKey(board)));
+    if (saved > 0) applySrcHeight(board, saved, false);
   } catch (_) {}
 }
 
@@ -856,11 +976,14 @@ async function pasteNew(board) {
       return;
     } catch (_) { /* mobile Chrome often denies clipboard.readText: fall through */ }
   }
-  // Mobile-safe fallback: focus and select the old text, then ask the browser to paste.
-  // Most mobile browsers won't run paste() from a script, so guide the user with a visible selection ready.
-  source.focus();
-  source.select();
-  setStatus("Old text selected — long-press the field and choose 貼り付け / Paste, then it translates automatically.", "busy");
+  if (source.value) {
+    source.focus();
+    source.select();
+    setStatus("Text selected — tap Paste to replace, or backspace to clear.", "busy");
+  } else {
+    source.focus();
+    setStatus("Tap and hold the box, then choose Paste.", "busy");
+  }
 }
 
 BOARDS.forEach(board => {
@@ -889,6 +1012,9 @@ BOARDS.forEach(board => {
   updateCounts(board);
 });
 
+let initialTab = 'ja-en';
+try { initialTab = localStorage.getItem('plamo-active-tab') || 'ja-en'; } catch (_) {}
+setActiveBoard(initialTab, false);
 refreshModelStatus();
 </script>
 </body>
