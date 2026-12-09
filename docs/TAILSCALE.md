@@ -67,7 +67,7 @@ If the URL was shared with someone who should lose access, or the token leaked:
 
 ```powershell
 Remove-Item .\.plamo_access_token
-# then restart the manager (or the 'PLaMo 3 Translate' scheduled task)
+# then restart the manager (close its window, then run start-plamo.bat)
 ```
 
 A new token is generated at startup. Update your bookmarks and clients; old cookies stop working. Because the cookie stores only a SHA-256 hash of the token, rotation invalidates every existing session at once.

@@ -1,11 +1,11 @@
 # Windows setup for PLaMo 3 Translate.
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1 -All
-#   powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1 -Model 0.8b -RegisterTask
+#   powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1 -Model 0.8b -RegisterStartup
 param(
     [string[]]$Model = @(),
     [switch]$All,
-    [switch]$RegisterTask
+    [switch]$RegisterStartup
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -44,17 +44,18 @@ if ($uv) {
 }
 if ($LASTEXITCODE -ne 0) { throw "Model download failed." }
 
-# 4. Optional persistence at logon.
-if ($RegisterTask) {
-    $wrap = Join-Path $root 'run-at-logon.bat'
-    $action = New-ScheduledTaskAction -Execute $wrap
-    $user = "$env:USERDOMAIN\$env:USERNAME"
-    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
-    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-    Register-ScheduledTask -TaskName 'PLaMo 3 Translate' -Action $action -Trigger $trigger `
-        -Principal $principal -Description 'Starts PLaMo 3 Translate (WebUI + API) at logon' -Force | Out-Null
-    Start-ScheduledTask -TaskName 'PLaMo 3 Translate'
-    Write-Host "[ok] Scheduled task 'PLaMo 3 Translate' registered and started." -ForegroundColor Green
+# 4. Optional autostart at logon via a Startup folder shortcut (no Scheduled Task).
+if ($RegisterStartup) {
+    $startup = [Environment]::GetFolderPath('Startup')
+    $lnk = Join-Path $startup 'PLaMo 3 Translate.lnk'
+    $ws = New-Object -ComObject WScript.Shell
+    $s = $ws.CreateShortcut($lnk)
+    $s.TargetPath = Join-Path $root 'start-plamo.bat'
+    $s.WorkingDirectory = $root
+    $s.Description = 'Start PLaMo 3 Translate at logon'
+    $s.WindowStyle = 7   # minimized
+    $s.Save()
+    Write-Host "[ok] Startup shortcut created: $lnk" -ForegroundColor Green
 }
 
 Write-Host ""

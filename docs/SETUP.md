@@ -12,7 +12,7 @@
 ```powershell
 git clone https://github.com/Rokurolize/plamo3-translate-local.git
 cd plamo3-translate-local
-powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1 -All -RegisterTask
+powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1 -All -RegisterStartup
 ```
 
 The script:
@@ -20,7 +20,7 @@ The script:
 1. Finds `uv` or `python`.
 2. Finds `llama-server` on PATH or under `winget`'s `ggml.llamacpp_*` package folder. If missing, install with `winget install --id ggml.llamacpp -e` (or grab a release zip from the llama.cpp GitHub repo).
 3. Runs `fetch-models.py --all --verify` — resumable download with size + SHA-256 checks against `models.json`.
-4. With `-RegisterTask`, registers and starts the `PLaMo 3 Translate` logon task.
+4. With `-RegisterStartup`, adds a `PLaMo 3 Translate` shortcut to the user's Startup folder so it launches at logon (no Scheduled Task).
 
 Start manually at any time with:
 

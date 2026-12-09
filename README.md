@@ -13,7 +13,7 @@ Everything in this repo is stdlib Python + one self-contained HTML file. The onl
 - **Live model switch** between `0.8b`, `2b`, and `8b` without restarting the manager or reconfiguring API clients (alias is always `plamo-3-translate`).
 - **OpenAI-compatible** `/v1/completions` and `/v1/chat/completions` proxies, including SSE streaming.
 - **Token-gated public listener** for Tailscale Funnel; everyone else sees an ordinary 404 for every path.
-- **Persists at logon** on Windows via Task Scheduler; no desktop shortcut needed.
+- **Starts at logon** on Windows via a Startup folder shortcut (no Scheduled Task).
 
 ## Quick start (Windows)
 
@@ -22,10 +22,10 @@ Prerequisites: [uv](https://docs.astral.sh/uv/) or Python 3.10+, and llama.cpp *
 ```powershell
 git clone https://github.com/Rokurolize/plamo3-translate-local.git
 cd plamo3-translate-local
-powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1 -All -RegisterTask
+powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1 -All -RegisterStartup
 ```
 
-Then open <http://127.0.0.1:8000/>. `setup-windows.ps1` checks the runtime, downloads the three Q4_K_M models with hash verification, and (with `-RegisterTask`) registers a logon task. To start without registering the task:
+Then open <http://127.0.0.1:8000/>. `setup-windows.ps1` checks the runtime, downloads the three Q4_K_M models with hash verification, and (with `-RegisterStartup`) adds a Startup folder shortcut so it launches at logon. To start without autostart:
 
 ```powershell
 .\start-plamo.bat          # or: python manager.py --model 0.8b
@@ -91,7 +91,6 @@ manager.py            stdlib proxy + lifecycle manager + token gate
 webui/index.html      entire WebUI (no build step, no dependencies)
 start-plamo.bat       single user-facing launcher (must stay pure ASCII)
 start-plamo.ps1       thin wrapper around the .bat
-run-at-logon.bat      internal Task Scheduler wrapper
 fetch-models.py       resumable, hash-verified GGUF downloader
 models.json           model URLs / sizes / SHA-256
 setup-windows.ps1     one-shot Windows setup (+ optional task registration)

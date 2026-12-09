@@ -33,8 +33,9 @@ curl.exe -o NUL -w "%{http_code}" "http://127.0.0.1:8445/?token=<token>"  # expe
 ```
 - On this machine `python` is not on PATH; `uv` is. There is no test runner — `translate_test.py` is the smoke test. Check UI at desktop width and 375 px.
 
-## Windows service
-- Task `PLaMo 3 Translate`, AtLogOn for the current user, action `run-at-logon.bat` → `start-plamo.bat`. `Stop-ScheduledTask` does NOT kill the detached `uv → python → llama-server` tree; stop those PIDs manually. The Startup shortcut was removed intentionally.
+## Windows autostart
+- Autostart is a shortcut `PLaMo 3 Translate.lnk` in the user's Startup folder (`shell:startup`) running `start-plamo.bat`. **Do not register a Scheduled Task** — one was deliberately removed (its output-discarding wrapper showed an unlabelled black console). `start-plamo.bat` sets `title PLaMo 3 Translate` so the window is identifiable.
+- Stopping the service means killing the `uv → python → llama-server` tree; the console window only hosts it. `setup-windows.ps1 -RegisterStartup` recreates the Startup shortcut.
 
 ## Reference
 README.md; docs/SETUP.md, API.md, ARCHITECTURE.md, TAILSCALE.md, NOTES.md (bug history).

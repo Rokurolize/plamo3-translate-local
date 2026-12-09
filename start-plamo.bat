@@ -2,8 +2,9 @@
 rem THE single entry point for PLaMo 3 Translate: starts manager.py (WebUI + API).
 rem Args: %~1 = model size (0.8b default | 2b | 8b), %~2 = port (8000 default).
 rem From PowerShell:  ^& "%~dp0start-plamo.bat"
-rem The Task Scheduler task runs this file via run-at-logon.bat.
+rem The Startup folder shortcut and the desktop shortcut run this file.
 rem Keep this file pure ASCII: non-ASCII bytes break cmd.exe under other codepages.
+title PLaMo 3 Translate
 setlocal
 set "ROOT=%~dp0"
 set "SIZE=%~1"
