@@ -12,14 +12,14 @@
 - Raw PFML pass-through must begin exactly `<|plamo:tag|>dataset<|plamo:msg|>translation`; source text and ordinary chat messages must not contain literal `<|plamo:` tokens (Jinja parser error).
 
 ## Hard rules
-- Keep `.bat` files pure ASCII and use `%~dp0`. A non-ASCII byte once made cmd.exe under Task Scheduler execute `'oint'` / `'0.8b'`.
+- Keep `.bat` files pure ASCII and use `%~dp0`. A non-ASCII byte in a comment once made cmd.exe (under a different console codepage) execute `'oint'` / `'0.8b'`.
 - Never commit `.plamo_access_token`, `*.gguf`, `*.log`, `**/.cache/`. Rotate a leaked token by deleting the file and restarting.
 - `start-plamo.bat` is idempotent: it probes `/api/status`, then restarts the loaded model if the manager is up. `/api/restart` must stop before `start_model()` (which short-circuits when the same model is already loaded). User shortcuts point here.
-- `run-at-logon.bat` discards output; do not add unbounded logging.
 - In `Handler`, keep `close_connection = True` on `ConnectionError` (dead clients used to spin a core) and stream SSE with `read1()`/`flush()` (buffered `read()` breaks streaming).
 
 ## WebUI (`webui/index.html`, one self-contained file)
-- Two simultaneous panels (JA→EN, EN→JA). Single 📋 button left of "Original" pastes/replaces and translates, or clears both boxes if the clipboard is empty; ⧉ copy sits left of "Translation". Do not reintroduce a separate Clear button.
+- Desktop shows both panels (JA→EN, EN→JA) at once; phones (≤900px) use `.dir-tab` tabs for one direction at a time. Single 📋 button left of "Original" pastes/replaces and translates, or clears both boxes if the clipboard is empty; ⧉ copy sits left of "Translation". Do not reintroduce a separate Clear button.
+- Mobile CSS keeps text inputs at 16px and touch targets ≥36px (iOS auto-zoom / usability). The Fit control was removed deliberately.
 - The highlight mirror must reproduce `textarea.value` exactly: `paraRanges()` keeps real separators (`\n` or `\n[ \t]*\n`), never hard-code `'\n\n'`. Each paragraph is a `data-para` node used for real line-box scroll sync. Both mirrors need definite height (`height:100%`) or the highlight offset equals `scrollTop`.
 - `.resize-handle` resizes the source box (pointer/touch + arrow keys) and persists the height in localStorage.
 
