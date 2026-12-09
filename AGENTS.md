@@ -1,8 +1,9 @@
 # AGENTS.md
 
 ## Locations
-- `E:\Users\jio\Documents\デフォルトプロジェクト` is the live runtime copy (no git); `E:\Users\jio\Documents\plamo3-translate-local` is the git repo (GitHub `Rokurolize/plamo3-translate-local`). Sync code changes between them; Python edits need a manager restart to take effect. Model GGUFs, `.plamo_access_token`, and logs exist only in the runtime folder.
-- **Open `plamo3-translate-local` as the project** for code work, commits, and handoff to another agent — it is the git repo and its path is ASCII-only. Open the runtime folder only to operate/debug the live service. The repo has no GGUFs; run `fetch-models.py --all --verify` there before testing translation.
+- `E:\Users\jio\Documents\plamo3-translate-local` is the single base for code **and** runtime (GitHub `Rokurolize/plamo3-translate-local`). The GGUF model folders, `.plamo_access_token`, and logs live there too; all are gitignored. Open it as the project.
+- The old `E:\Users\jio\Documents\デフォルトプロジェクト` folder is legacy (its Japanese path bytes broke cmd.exe under some codepages). Do not run or edit from it.
+- Python edits need a manager restart to take effect.
 
 ## Architecture
 - `manager.py` is stdlib-only: WebUI/control API on `127.0.0.1:8000`, proxies `/v1/*` to `llama-server` on `8001`, optional token-gated listener on `0.0.0.0:8445` forwarded by Tailscale Funnel port `10000`, path `/plamo/`.
