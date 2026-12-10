@@ -319,7 +319,7 @@
     padding: 12px;
     border: 0;
   }
-  .mirror mark {
+  .mirror mark, .mirror .para-active {
     color: transparent;
     background: rgba(80, 150, 255, .22);
     border-radius: 4px;
@@ -663,7 +663,7 @@ function restoreReserved(text, entries) {
   }
   return out;
 }
-function splitGroupedChunks(text, targetChars = 1100) {
+function splitGroupedChunks(text, targetChars = 1200, maxParas = 6) {
   const parts = text.split(/(\r?\n[ \t]*\r?\n+)/);
   const paraCount = Math.ceil(parts.length / 2);
   if (paraCount < 4 || text.length <= 900) {
@@ -679,7 +679,7 @@ function splitGroupedChunks(text, targetChars = 1100) {
     if (!cur) {
       cur = para;
       curParas = 1;
-    } else if (cur.length + sepBefore.length + para.length <= targetChars && curParas < 4) {
+    } else if (cur.length + sepBefore.length + para.length <= targetChars && curParas < maxParas) {
       cur += sepBefore + para;
       curParas++;
     } else {
@@ -996,15 +996,22 @@ function buildPrompt(src, tgt) {
     + "<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>" + tgt + "<|plamo:msg|>";
 }
 
+function scheduleDraftSave(board, text) {
+  clearTimeout(board._draftTimer);
+  board._draftTimer = setTimeout(() => {
+    try {
+      if (text.length <= 200000) localStorage.setItem('plamo-draft-' + board.id, text);
+      else localStorage.removeItem('plamo-draft-' + board.id);
+    } catch (_) {}
+  }, 400);
+}
+
 function scheduleMirrorUpdate(board, activeEl, streaming = false) {
-  if (!streaming) {
-    if (board._updateHighlight) board._updateHighlight(activeEl, false);
-    return;
-  }
+  if (streaming) return; // Skip mirror DOM updates during active streaming; paint once on finish.
   if (board._rafId) return;
   board._rafId = requestAnimationFrame(() => {
     board._rafId = 0;
-    if (board._updateHighlight) board._updateHighlight(activeEl, true);
+    if (board._updateHighlight) board._updateHighlight(activeEl, false);
   });
 }
 
@@ -1013,7 +1020,7 @@ function updateCounts(board, streaming = false) {
   q(board, '.srcCount').textContent = src.value.length;
   q(board, '.dstCount').textContent = out.value.length;
   if (!streaming) {
-    try { localStorage.setItem('plamo-draft-' + board.id, src.value); } catch (_) {}
+    scheduleDraftSave(board, src.value);
   }
   scheduleMirrorUpdate(board, streaming ? out : src, streaming);
 }
@@ -1063,9 +1070,13 @@ async function translateBoard(board, opts = {}) {
   let truncated = false;
   let finalTimings = null;
   let cacheHits = 0;
+  let completedChunks = 0;
+  let approxChars = 0;
   const chunkRaw = new Array(chunks.length).fill("");
   let flushRaf = 0;
+  let flushTimer = 0;
   let flushDirty = false;
+  let lastFlushAt = 0;
 
   const assembleOutput = () => {
     if (!multiChunk) return chunkRaw[0];
@@ -1077,32 +1088,54 @@ async function translateBoard(board, opts = {}) {
   };
   const flushOutput = (streaming) => {
     if (flushRaf) { cancelAnimationFrame(flushRaf); flushRaf = 0; }
+    if (flushTimer) { clearTimeout(flushTimer); flushTimer = 0; }
     flushDirty = false;
+    lastFlushAt = performance.now();
+    const prevTop = output.scrollTop;
     const raw = assembleOutput();
     output.value = reservedEntries.length ? restoreReserved(raw, reservedEntries) : raw;
+    if (streaming && prevTop > 0) output.scrollTop = prevTop;
     updateCounts(board, streaming);
   };
   const scheduleFlush = () => {
     flushDirty = true;
-    if (flushRaf) return;
-    flushRaf = requestAnimationFrame(() => {
-      flushRaf = 0;
-      if (flushDirty && board._controller === controller) flushOutput(true);
-    });
+    if (flushRaf || flushTimer) return;
+    const minInterval = approxChars >= 50000 ? 220 : (approxChars >= 12000 ? 120 : 0);
+    const wait = minInterval > 0 ? Math.max(0, minInterval - (performance.now() - lastFlushAt)) : 0;
+    const triggerRaf = () => {
+      flushTimer = 0;
+      if (flushRaf) return;
+      flushRaf = requestAnimationFrame(() => {
+        flushRaf = 0;
+        if (flushDirty && board._controller === controller) flushOutput(true);
+      });
+    };
+    if (wait > 0) {
+      flushTimer = setTimeout(triggerRaf, wait);
+    } else {
+      triggerRaf();
+    }
   };
 
   const updateElapsed = () => {
     if (board._controller !== controller) return;
     const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
     const prefix = autoTrigger ? `Back-translating ${label}` : `Translating ${label}`;
-    const cNote = multiChunk ? ` (${chunks.length} chunks)` : "";
+    const cNote = multiChunk ? ` (${completedChunks}/${chunks.length} chunks)` : "";
     setStatus(`${prefix}${cNote}… ${sec}s`, "busy");
   };
   updateElapsed();
   board._timer = setInterval(updateElapsed, 200);
 
   output.value = "";
-  updateCounts(board, false);
+  const outMirror = output.parentElement.querySelector('.mirror');
+  if (outMirror) {
+    outMirror.textContent = '';
+    outMirror._lastText = '';
+    outMirror._nodes = [];
+    outMirror._activeIdx = -1;
+  }
+  updateCounts(board, true);
 
   const useChatForm = (board.dataset.target === "ja" && jaForm.value !== "auto");
   const endpoint = useChatForm ? "/v1/chat/completions" : "/v1/completions";
@@ -1128,12 +1161,12 @@ async function translateBoard(board, opts = {}) {
         };
   };
 
-  const streamChunk = async (chunkIdx) => {
+  const streamSingle = async () => {
     const res = await fetch(BASE + endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", "Accept": "text/event-stream" },
       signal: controller.signal,
-      body: JSON.stringify(buildReqBody(chunks[chunkIdx]))
+      body: JSON.stringify(buildReqBody(chunks[0]))
     });
     if (!res.ok) {
       let msg = "HTTP " + res.status;
@@ -1171,7 +1204,7 @@ async function translateBoard(board, opts = {}) {
         if (payload === "[DONE]") continue;
         try {
           const chunk = JSON.parse(payload);
-          if (!multiChunk && chunk && chunk.timings) finalTimings = chunk.timings;
+          if (chunk && chunk.timings) finalTimings = chunk.timings;
           const choice = chunk && chunk.choices && chunk.choices[0];
           if (!choice) continue;
           if (choice.finish_reason === "length") truncated = true;
@@ -1179,7 +1212,8 @@ async function translateBoard(board, opts = {}) {
             ? (choice.delta && choice.delta.content)
             : choice.text;
           if (t) {
-            chunkRaw[chunkIdx] += t;
+            chunkRaw[0] += t;
+            approxChars += t.length;
             tokenChunks++;
             scheduleFlush();
           }
@@ -1197,21 +1231,91 @@ async function translateBoard(board, opts = {}) {
       buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
       consumeEvents(false);
     }
+    completedChunks = 1;
+  };
+
+  const streamBatch = async () => {
+    const res = await fetch(BASE + "/api/translate_batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "text/event-stream" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        chunks,
+        target: board.dataset.target,
+        form: useChatForm ? jaForm.value : "auto",
+        model: MODEL,
+        concurrency: 48
+      })
+    });
+    if (!res.ok) {
+      let msg = "HTTP " + res.status;
+      if (res.status === 404 && BASE) {
+        msg = "Session expired — reopen your ?token= link to re-authenticate.";
+      } else {
+        try {
+          const data = await res.json();
+          if (data && data.error && data.error.message) msg = data.error.message;
+        } catch (_) {}
+      }
+      throw new Error(msg);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const consumeEvents = (flush = false) => {
+      let idx;
+      while ((idx = buffer.indexOf("\n\n")) !== -1) {
+        const rawEvent = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        processEvent(rawEvent);
+      }
+      if (flush && buffer.trim()) {
+        processEvent(buffer);
+        buffer = "";
+      }
+    };
+    const processEvent = (rawEvent) => {
+      for (const line of rawEvent.split("\n")) {
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+        let ev;
+        try { ev = JSON.parse(payload); } catch (_) { continue; }
+        if (ev.error) throw new Error(ev.error);
+        if (ev.all_done) continue;
+        const ci = ev.i;
+        if (typeof ci === "number" && ci >= 0 && ci < chunkRaw.length) {
+          if (ev.d) {
+            chunkRaw[ci] += ev.d;
+            approxChars += ev.d.length;
+            scheduleFlush();
+          }
+          if (ev.n) tokenChunks += ev.n;
+          if (ev.finish_reason === "length") truncated = true;
+          if (ev.cached) cacheHits++;
+          if (ev.done) completedChunks++;
+        }
+      }
+    };
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        buffer += decoder.decode().replace(/\r\n/g, "\n");
+        consumeEvents(true);
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      consumeEvents(false);
+    }
   };
 
   try {
     if (!multiChunk) {
-      await streamChunk(0);
+      await streamSingle();
     } else {
-      const maxWorkers = Math.min(16, chunks.length);
-      let nextIdx = 0;
-      const worker = async () => {
-        while (nextIdx < chunks.length) {
-          const idx = nextIdx++;
-          await streamChunk(idx);
-        }
-      };
-      await Promise.all(Array.from({ length: maxWorkers }, worker));
+      await streamBatch();
     }
 
     if (board._controller !== controller) return;
@@ -1264,6 +1368,7 @@ async function translateBoard(board, opts = {}) {
     if (board._controller === controller) {
       clearInterval(board._timer);
       if (flushRaf) { cancelAnimationFrame(flushRaf); flushRaf = 0; }
+      if (flushTimer) { clearTimeout(flushTimer); flushTimer = 0; }
       board._controller = null;
       board._auto = false;
       if (tab) tab.classList.remove('translating');
@@ -1349,6 +1454,9 @@ function undoClear(board) {
 }
 
 // ----- paragraph-aware scroll syncing & highlight ----------------------------
+const MIRROR_MAX_CHARS = 60000;
+const MIRROR_MAX_PARAS = 600;
+
 function paraRanges(text) {
   const sep = /\n[ \t]*\n|\n/g;
   const ranges = [], seps = [];
@@ -1362,80 +1470,135 @@ function paraRanges(text) {
   ranges.seps = seps;
   return ranges;
 }
+function getParaRanges(el) {
+  const val = el.value;
+  if (el._rangesCache && el._rangesCache.text === val) return el._rangesCache.ranges;
+  const ranges = paraRanges(val);
+  el._rangesCache = { text: val, ranges };
+  return ranges;
+}
+function isMirrorDisabled(el, ranges) {
+  return el.value.length > MIRROR_MAX_CHARS || ranges.length > MIRROR_MAX_PARAS;
+}
+function clearMirror(el) {
+  const mirror = el.parentElement.querySelector('.mirror');
+  if (!mirror) return;
+  if (mirror._lastText !== '' || mirror.childNodes.length) {
+    mirror.textContent = '';
+    mirror._lastText = '';
+    mirror._lastWidth = 0;
+    mirror._nodes = [];
+    mirror._activeIdx = -1;
+  }
+}
 function paraIndexAt(el, ranges) {
   const mirror = el.parentElement.querySelector('.mirror');
-  const nodes = mirror.querySelectorAll('[data-para]');
+  const nodes = (mirror && mirror._nodes && mirror._nodes.length) ? mirror._nodes : mirror.querySelectorAll('[data-para]');
   if (!nodes.length) return 0;
   const scale = el.scrollHeight / Math.max(1, mirror.scrollHeight);
   const centre = el.scrollTop + el.clientHeight * 0.3;
-  let best = 0, bestDist = Infinity;
-  nodes.forEach(node => {
-    const i = Number(node.dataset.para) || 0;
-    const mid = (node.offsetTop + node.offsetHeight / 2) * scale;
-    const d = Math.abs(mid - centre);
-    if (d < bestDist) { bestDist = d; best = i; }
-  });
-  return Math.min(best, Math.max(0, ranges.length - 1));
+  let lo = 0, hi = nodes.length - 1;
+  while (lo < hi) {
+    const midIdx = (lo + hi) >> 1;
+    const node = nodes[midIdx];
+    const bottom = (node.offsetTop + node.offsetHeight) * scale;
+    if (bottom < centre) lo = midIdx + 1;
+    else hi = midIdx;
+  }
+  const idx = Number(nodes[lo].dataset.para) || 0;
+  return Math.min(idx, Math.max(0, ranges.length - 1));
 }
 function syncMirrorScroll(el) {
   const mirror = el.parentElement.querySelector('.mirror');
+  if (!mirror || !mirror._nodes || !mirror._nodes.length) return;
   const taMax = Math.max(0, el.scrollHeight - el.clientHeight);
   const mirMax = Math.max(0, mirror.scrollHeight - mirror.clientHeight);
   mirror.scrollTop = (taMax > 0 && mirMax > 0) ? (el.scrollTop / taMax) * mirMax : 0;
 }
 function paintMirror(el, highlightIndex) {
   const mirror = el.parentElement.querySelector('.mirror');
-  const ranges = paraRanges(el.value);
-  if (el.clientWidth === 0) return;
-  mirror.style.width = el.clientWidth + 'px';
+  if (!mirror || el.clientWidth === 0) return;
+  const val = el.value;
+  const ranges = getParaRanges(el);
+  if (!val || isMirrorDisabled(el, ranges)) {
+    clearMirror(el);
+    return;
+  }
+  const w = el.clientWidth;
+  if (mirror._lastText === val && mirror._lastWidth === w && mirror._nodes && mirror._nodes.length === ranges.length) {
+    const prev = mirror._activeIdx;
+    if (prev !== highlightIndex) {
+      if (prev >= 0 && mirror._nodes[prev]) mirror._nodes[prev].classList.remove('para-active');
+      if (highlightIndex >= 0 && mirror._nodes[highlightIndex]) mirror._nodes[highlightIndex].classList.add('para-active');
+      mirror._activeIdx = highlightIndex;
+    }
+    syncMirrorScroll(el);
+    return;
+  }
+  mirror.style.width = w + 'px';
   mirror.textContent = '';
   const frag = document.createDocumentFragment();
-  ranges.forEach((r, i) => {
-    let part = el.value.slice(r[0], r[1]);
+  const nodes = new Array(ranges.length);
+  for (let i = 0; i < ranges.length; i++) {
+    const r = ranges[i];
+    let part = val.slice(r[0], r[1]);
     if (i < ranges.length - 1) part += ranges.seps[i];
-    const node = document.createElement(i === highlightIndex ? 'mark' : 'span');
+    const node = document.createElement('span');
     node.dataset.para = i;
+    if (i === highlightIndex) node.className = 'para-active';
     node.textContent = part;
+    nodes[i] = node;
     frag.appendChild(node);
-  });
+  }
   mirror.appendChild(frag);
+  mirror._lastText = val;
+  mirror._lastWidth = w;
+  mirror._nodes = nodes;
+  mirror._activeIdx = highlightIndex;
   syncMirrorScroll(el);
 }
 function paraAtCaret(el) {
   const pos = el.selectionStart ?? el.value.length;
-  const ranges = paraRanges(el.value);
-  let idx = ranges.findIndex(r => pos <= r[1]);
-  if (idx < 0) idx = ranges.length - 1;
-  return Math.max(0, idx);
+  const ranges = getParaRanges(el);
+  let lo = 0, hi = ranges.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (pos <= ranges[mid][1]) hi = mid;
+    else lo = mid + 1;
+  }
+  return Math.max(0, lo);
 }
 function attachHighlight(board) {
   const src = q(board, '.source'), out = q(board, '.output');
   const update = (active, streaming = false) => {
+    if (streaming) return;
     const needMirror = highlightSync.checked || syncScroll.checked;
     if (!needMirror) {
-      [src, out].forEach(el => { el.parentElement.querySelector('.mirror').textContent = ''; });
+      clearMirror(src);
+      clearMirror(out);
       return;
     }
-    const a = paraRanges(src.value), b = paraRanges(out.value);
+    const a = getParaRanges(src), b = getParaRanges(out);
     const fromSrc = active === src;
     const idx = paraAtCaret(fromSrc ? src : out);
     const srcIdx = highlightSync.checked && src.value ? (fromSrc ? idx : Math.min(idx, Math.max(0, a.length - 1))) : -1;
     const outIdx = highlightSync.checked && out.value ? (fromSrc ? Math.min(idx, Math.max(0, b.length - 1)) : idx) : -1;
-    if (!streaming) paintMirror(src, srcIdx);
-    paintMirror(out, outIdx);
-    if (!streaming && !board._controller && board._syncCaret && out.value && src.value) {
+    paintMirror(src, srcIdx);
+    if (!board._controller) paintMirror(out, outIdx);
+    if (!board._controller && board._syncCaret && out.value && src.value) {
       board._syncCaret(active);
     }
   };
   [src, out].forEach(el => {
     ['focus', 'click', 'keyup', 'input', 'select'].forEach(ev => {
       el.addEventListener(ev, () => {
+        if (el._suppressInput) return;
         // Avoid unexpected scroll jumps when tapping readonly output on touch devices.
         if (el === out && ev === 'focus' && isMobile()) return;
-        update(el, false);
+        scheduleMirrorUpdate(board, el, false);
       });
     });
-    el.addEventListener('scroll', () => syncMirrorScroll(el));
+    el.addEventListener('scroll', () => syncMirrorScroll(el), { passive: true });
   });
   board._updateHighlight = update;
   update(src, false);
@@ -1458,7 +1621,7 @@ window.addEventListener('resize', () => {
       // Never overwrite persisted portrait height on keyboard/orientation resize!
       applySrcHeight(b, parseFloat(srcIo.style.height), false);
     }
-    if (b._updateHighlight) b._updateHighlight(q(b, '.source'), false);
+    if (b._updateHighlight) scheduleMirrorUpdate(b, q(b, '.source'), false);
   });
 });
 
@@ -1470,7 +1633,7 @@ window.addEventListener('keydown', () => { autoscrolling = false; });
 
 function scrollToPara(el, idx) {
   const mirror = el.parentElement.querySelector('.mirror');
-  const nodes = mirror.querySelectorAll('[data-para]');
+  const nodes = (mirror && mirror._nodes && mirror._nodes.length) ? mirror._nodes : mirror.querySelectorAll('[data-para]');
   const node = nodes[Math.min(idx, nodes.length - 1)];
   if (!node) return;
   const scale = el.scrollHeight / Math.max(1, mirror.scrollHeight);
@@ -1484,18 +1647,53 @@ function attachScrollSync(board) {
   const src = q(board, '.source'), out = q(board, '.output');
   const follow = (from, to, idx) => {
     if (!syncScroll.checked || autoscrolling || !from.value || !to.value) return;
-    scrollToPara(to, Math.min(idx, Math.max(0, paraRanges(to.value).length - 1)));
+    const toRanges = getParaRanges(to);
+    if (isMirrorDisabled(to, toRanges)) {
+      const fromMax = Math.max(0, from.scrollHeight - from.clientHeight);
+      const toMax = Math.max(0, to.scrollHeight - to.clientHeight);
+      if (fromMax > 0 && toMax > 0) {
+        const top = (from.scrollTop / fromMax) * toMax;
+        if (Math.abs(to.scrollTop - top) >= 2) {
+          to._syncSetAt = performance.now();
+          to.scrollTop = top;
+        }
+      }
+      return;
+    }
+    scrollToPara(to, Math.min(idx, Math.max(0, toRanges.length - 1)));
   };
   const sync = (from, to) => {
     const now = performance.now();
     if (!syncScroll.checked || autoscrolling || board._controller) return;
     if (now - (from._syncSetAt || 0) < 250) return;
-    if (paraRanges(from.value).length < 2 || paraRanges(to.value).length < 2) return;
-    follow(from, to, paraIndexAt(from, paraRanges(from.value)));
+    if (from._scrollRaf) return;
+    from._scrollRaf = requestAnimationFrame(() => {
+      from._scrollRaf = 0;
+      const fromRanges = getParaRanges(from);
+      const toRanges = getParaRanges(to);
+      if (fromRanges.length < 2 || toRanges.length < 2) return;
+      if (isMirrorDisabled(from, fromRanges) || isMirrorDisabled(to, toRanges)) {
+        const fromMax = Math.max(0, from.scrollHeight - from.clientHeight);
+        const toMax = Math.max(0, to.scrollHeight - to.clientHeight);
+        if (fromMax > 0 && toMax > 0) {
+          const top = (from.scrollTop / fromMax) * toMax;
+          if (Math.abs(to.scrollTop - top) >= 2) {
+            to._syncSetAt = performance.now();
+            to.scrollTop = top;
+          }
+        }
+        return;
+      }
+      follow(from, to, paraIndexAt(from, fromRanges));
+    });
   };
-  src.addEventListener('scroll', () => sync(src, out));
-  out.addEventListener('scroll', () => sync(out, src));
-  board._syncCaret = (active) => follow(active, active === src ? out : src, paraAtCaret(active));
+  src.addEventListener('scroll', () => sync(src, out), { passive: true });
+  out.addEventListener('scroll', () => sync(out, src), { passive: true });
+  board._syncCaret = (active) => {
+    const target = active === src ? out : src;
+    if (isMirrorDisabled(active, getParaRanges(active)) || isMirrorDisabled(target, getParaRanges(target))) return;
+    follow(active, target, paraAtCaret(active));
+  };
 }
 
 // ----- draggable divider -----------------------------------------------------
@@ -1614,6 +1812,7 @@ BOARDS.forEach(board => {
   }
 
   source.addEventListener("input", () => {
+    if (source._suppressInput) return;
     q(board, '.undoBtn').classList.remove('visible');
     updateCounts(board, false);
   });
@@ -1622,9 +1821,25 @@ BOARDS.forEach(board => {
     if (text == null) return;
     e.preventDefault();
     const replacedAll = (source.selectionStart === 0 && source.selectionEnd === source.value.length) || !source.value;
-    let inserted = false;
-    try { inserted = document.execCommand("insertText", false, text); } catch (_) { inserted = false; }
-    if (!inserted) source.setRangeText(text, source.selectionStart, source.selectionEnd, "end");
+    source._suppressInput = true;
+    try {
+      // execCommand("insertText") preserves native undo for small pastes, but freezes
+      // Chromium for 10s+ on multi-thousand-line text due to per-line CompositeEditCommand.
+      let inserted = false;
+      if (text.length <= 4096) {
+        try { inserted = document.execCommand("insertText", false, text); } catch (_) { inserted = false; }
+      }
+      if (!inserted) {
+        if (replacedAll) {
+          source.value = text;
+          source.setSelectionRange(text.length, text.length);
+        } else {
+          source.setRangeText(text, source.selectionStart, source.selectionEnd, "end");
+        }
+      }
+    } finally {
+      source._suppressInput = false;
+    }
     q(board, '.undoBtn').classList.remove('visible');
     updateCounts(board, false);
     if (source.value.trim() && (replacedAll || text.trim().length > 0)) {

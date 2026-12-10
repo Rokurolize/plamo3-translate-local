@@ -27,10 +27,12 @@ llama-server discovery (first match wins):
 """
 import argparse
 import atexit
+import codecs
 import hashlib
 import http.client
 import json
 import os
+import queue
 import secrets
 import shutil
 import sqlite3
@@ -42,6 +44,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -577,6 +580,48 @@ def _prepare_translation_request(path_only: str, body: bytes):
     return body, target_mgr, cache_key
 
 
+
+def _extract_sse_text(raw: bytes, use_chat: bool):
+    """Extract concatenated text, finish_reason, and token-chunk count from cached SSE or JSON bytes."""
+    text_parts = []
+    finish_reason = None
+    tokens = 0
+    decoded = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    if "data:" in decoded:
+        for line in decoded.split("\n"):
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if not payload or payload == "[DONE]":
+                continue
+            try:
+                obj = json.loads(payload)
+            except Exception:
+                continue
+            choices = obj.get("choices")
+            if not choices:
+                continue
+            choice = choices[0]
+            fr = choice.get("finish_reason")
+            if fr:
+                finish_reason = fr
+            piece = (choice.get("delta") or {}).get("content") if use_chat else choice.get("text")
+            if piece:
+                text_parts.append(piece)
+                tokens += 1
+    else:
+        try:
+            obj = json.loads(decoded)
+            choice = (obj.get("choices") or [{}])[0]
+            finish_reason = choice.get("finish_reason")
+            piece = (choice.get("message") or {}).get("content") if use_chat else choice.get("text")
+            if piece:
+                text_parts.append(piece)
+                tokens = 1
+        except Exception:
+            pass
+    return "".join(text_parts), finish_reason, tokens
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "PLaMoManager/1.2"
@@ -786,6 +831,298 @@ class Handler(BaseHTTPRequestHandler):
                     pass
                 UPSTREAM_POOL.drop(port)
 
+    def _write_sse_chunk(self, payload_obj):
+        line = ("data: " + json.dumps(payload_obj, ensure_ascii=False, separators=(",", ":")) + "\n\n").encode("utf-8")
+        self.wfile.write(f"{len(line):x}\r\n".encode("ascii") + line + b"\r\n")
+        self.wfile.flush()
+
+    def _handle_translate_batch(self):
+        obj = self._read_json()
+        if not isinstance(obj, dict):
+            self._send_json({"error": {"message": "invalid JSON body"}}, 400)
+            return
+        chunks = obj.get("chunks")
+        if not isinstance(chunks, list) or not chunks or not all(isinstance(c, str) for c in chunks):
+            self._send_json({"error": {"message": "chunks must be a non-empty list of strings"}}, 400)
+            return
+
+        target = str(obj.get("target") or "ja")
+        form = str(obj.get("form") or "auto")
+        model = str(obj.get("model") or ALIAS)
+        req_conc = obj.get("concurrency")
+        try:
+            req_conc = int(req_conc) if req_conc is not None else 48
+        except (TypeError, ValueError):
+            req_conc = 48
+
+        target_mgr = FAST_MANAGER if (FAST_MANAGER is not None and model == FAST_ALIAS) else MANAGER
+        if target_mgr is not None and not target_mgr.is_ready():
+            target_mgr.ensure_running()
+        if target_mgr is not None and not target_mgr.is_ready():
+            self._send_json({"error": {"message": "model server is not reachable. Check status or click Start."}}, 503)
+            return
+
+        use_chat = (target == "ja" and form != "auto")
+        endpoint = "/v1/chat/completions" if use_chat else "/v1/completions"
+        port = target_mgr.backend_port if target_mgr is not None else BACKEND_PORT
+        server_slots = max(1, getattr(target_mgr, "parallel", 1) or 1)
+        max_cap = max(1, server_slots - 4) if server_slots > 8 else server_slots
+        workers = min(len(chunks), max(1, min(req_conc, max_cap)))
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+
+        out_q: queue.Queue = queue.Queue()
+        cancel_ev = threading.Event()
+        conn_lock = threading.Lock()
+        active_conns = set()
+
+        def close_active_conns():
+            with conn_lock:
+                conns = list(active_conns)
+                active_conns.clear()
+            for c in conns:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+
+        def run_chunk(idx: int, text: str):
+            if cancel_ev.is_set():
+                return
+            max_tokens = min(8192, max(512, len(text) * 2))
+            if use_chat:
+                req_obj = {
+                    "model": model,
+                    "messages": [{"role": "user", "content": text}],
+                    "chat_template_kwargs": {"target_lang": "ja", "form": form},
+                    "temperature": 0,
+                    "max_tokens": max_tokens,
+                    "stop": list(DEFAULT_STOP),
+                    "stream": True,
+                }
+            else:
+                prompt = (
+                    "<|plamo:tag|>dataset<|plamo:msg|>translation"
+                    "<|plamo:tag|>input<|plamo:msg|>" + text
+                    + "<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>" + target + "<|plamo:msg|>"
+                )
+                req_obj = {
+                    "model": model,
+                    "prompt": prompt,
+                    "temperature": 0,
+                    "max_tokens": max_tokens,
+                    "stop": list(DEFAULT_STOP),
+                    "stream": True,
+                }
+
+            raw_body = json.dumps(req_obj, ensure_ascii=False).encode("utf-8")
+            patched_body, _, cache_key = _prepare_translation_request(endpoint, raw_body)
+            cache_state = "bypass"
+            if cache_key:
+                cache_state, cache_slot = CACHE.get_or_wait(cache_key)
+                if cache_state == "hit":
+                    _, _, cached_bytes = cache_slot
+                    full_text, fr, ntok = _extract_sse_text(cached_bytes, use_chat)
+                    out_q.put({"i": idx, "d": full_text, "done": True, "cached": True, "finish_reason": fr, "n": ntok})
+                    return
+                if cache_state == "wait":
+                    ev, box = cache_slot
+                    while not ev.wait(timeout=0.25):
+                        if cancel_ev.is_set():
+                            return
+                    if box:
+                        _, _, cached_bytes = box[0]
+                        full_text, fr, ntok = _extract_sse_text(cached_bytes, use_chat)
+                        out_q.put({"i": idx, "d": full_text, "done": True, "cached": True, "finish_reason": fr, "n": ntok})
+                        return
+                    cache_key = None
+                    cache_state = "bypass"
+
+            conn = None
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
+                with conn_lock:
+                    if cancel_ev.is_set():
+                        conn.close()
+                        return
+                    active_conns.add(conn)
+                conn.request(
+                    "POST",
+                    endpoint,
+                    body=patched_body,
+                    headers={
+                        "Host": f"127.0.0.1:{port}",
+                        "Content-Type": "application/json",
+                        "Accept": "text/event-stream",
+                        "Content-Length": str(len(patched_body)),
+                    },
+                )
+                resp = conn.getresponse()
+                ctype = resp.headers.get("Content-Type", "text/event-stream")
+                if resp.status != 200:
+                    err_raw = resp.read().decode("utf-8", errors="replace")
+                    msg = f"HTTP {resp.status}"
+                    try:
+                        ed = json.loads(err_raw)
+                        if isinstance(ed, dict) and isinstance(ed.get("error"), dict) and ed["error"].get("message"):
+                            msg = ed["error"]["message"]
+                    except Exception:
+                        pass
+                    out_q.put({"i": idx, "error": msg})
+                    return
+
+                record_sse = (cache_state == "owner" and cache_key is not None)
+                sse_buf = bytearray() if record_sse else None
+                utf8_dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
+                text_buf = ""
+                delta_parts = []
+                delta_chars = 0
+                delta_toks = 0
+                finish_reason = None
+                last_push = time.monotonic()
+
+                def flush_delta():
+                    nonlocal delta_chars, delta_toks, last_push
+                    if delta_parts:
+                        out_q.put({"i": idx, "d": "".join(delta_parts), "n": delta_toks})
+                        delta_parts.clear()
+                        delta_chars = 0
+                        delta_toks = 0
+                        last_push = time.monotonic()
+
+                def consume_lines(final=False):
+                    nonlocal text_buf, delta_chars, delta_toks, finish_reason
+                    while True:
+                        nl = text_buf.find("\n")
+                        if nl == -1:
+                            if not final or not text_buf:
+                                break
+                            line = text_buf
+                            text_buf = ""
+                        else:
+                            line = text_buf[:nl]
+                            text_buf = text_buf[nl + 1:]
+                        line = line.rstrip("\r")
+                        if not line.startswith("data:"):
+                            continue
+                        payload = line[5:].strip()
+                        if not payload or payload == "[DONE]":
+                            continue
+                        try:
+                            ev_obj = json.loads(payload)
+                        except Exception:
+                            continue
+                        choices = ev_obj.get("choices")
+                        if not choices:
+                            continue
+                        choice = choices[0]
+                        fr = choice.get("finish_reason")
+                        if fr:
+                            finish_reason = fr
+                        piece = (choice.get("delta") or {}).get("content") if use_chat else choice.get("text")
+                        if piece:
+                            delta_parts.append(piece)
+                            delta_chars += len(piece)
+                            delta_toks += 1
+
+                while not cancel_ev.is_set():
+                    raw_chunk = resp.read1(16384) if hasattr(resp, "read1") else resp.read(8192)
+                    if not raw_chunk:
+                        break
+                    if sse_buf is not None:
+                        if len(sse_buf) + len(raw_chunk) <= 2 * 1024 * 1024:
+                            sse_buf.extend(raw_chunk)
+                        else:
+                            sse_buf = None
+                    text_buf += utf8_dec.decode(raw_chunk, final=False)
+                    consume_lines(False)
+                    if delta_chars >= 24 or (delta_parts and (time.monotonic() - last_push) >= 0.08):
+                        flush_delta()
+
+                if cancel_ev.is_set():
+                    return
+
+                text_buf += utf8_dec.decode(b"", final=True)
+                consume_lines(True)
+                final_delta = "".join(delta_parts) if delta_parts else ""
+                if record_sse:
+                    if sse_buf and b"[DONE]" in sse_buf:
+                        CACHE.finish(cache_key, (200, ctype, bytes(sse_buf)))
+                    else:
+                        CACHE.finish(cache_key, None)
+                    cache_state = "done"
+                done_msg = {"i": idx, "done": True, "finish_reason": finish_reason}
+                if final_delta:
+                    done_msg["d"] = final_delta
+                if delta_toks:
+                    done_msg["n"] = delta_toks
+                out_q.put(done_msg)
+            except Exception as e:
+                if not cancel_ev.is_set():
+                    out_q.put({"i": idx, "error": str(e)})
+            finally:
+                if cache_state == "owner" and cache_key:
+                    CACHE.finish(cache_key, None)
+                if conn is not None:
+                    with conn_lock:
+                        active_conns.discard(conn)
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+        pool = ThreadPoolExecutor(max_workers=workers)
+        try:
+            for i, text in enumerate(chunks):
+                pool.submit(run_chunk, i, text)
+
+            completed = 0
+            total = len(chunks)
+            while completed < total:
+                try:
+                    ev = out_q.get(timeout=0.5)
+                except queue.Empty:
+                    if cancel_ev.is_set():
+                        break
+                    continue
+                if "error" in ev:
+                    cancel_ev.set()
+                    close_active_conns()
+                    try:
+                        self._write_sse_chunk(ev)
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+                    except ConnectionError:
+                        self.close_connection = True
+                    return
+                if ev.get("done"):
+                    completed += 1
+                try:
+                    self._write_sse_chunk(ev)
+                except ConnectionError:
+                    self.close_connection = True
+                    cancel_ev.set()
+                    close_active_conns()
+                    return
+
+            try:
+                self._write_sse_chunk({"all_done": True})
+                done_frame = b"data: [DONE]\n\n"
+                self.wfile.write(f"{len(done_frame):x}\r\n".encode("ascii") + done_frame + b"\r\n")
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except ConnectionError:
+                self.close_connection = True
+        finally:
+            cancel_ev.set()
+            close_active_conns()
+            pool.shutdown(wait=False, cancel_futures=True)
+
     _STATIC = {
         "/": ("webui/index.html", "text/html; charset=utf-8"),
         "/index.html": ("webui/index.html", "text/html; charset=utf-8"),
@@ -859,6 +1196,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path_only == "/api/stop":
             self._send_json(MANAGER.stop()); return
+        if path_only == "/api/translate_batch":
+            self._handle_translate_batch(); return
         if any(path_only.startswith(p) for p in self._PROXY_POST_PREFIXES):
             self._proxy("POST"); return
         self._send_json({"error": {"message": "not found"}}, 404)
