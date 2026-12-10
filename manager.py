@@ -543,19 +543,31 @@ def _prepare_translation_request(path_only: str, body: bytes):
 
     cache_key = None
     active_model = target_mgr.model if target_mgr is not None else None
+    is_stream = bool(payload.get("stream"))
     if (
-        path_only == "/v1/chat/completions"
-        and not payload.get("stream")
+        path_only in ("/v1/chat/completions", "/v1/completions")
         and (payload.get("temperature", 0) == 0)
         and active_model
     ):
-        key_obj = {
-            "m": active_model,
-            "messages": payload.get("messages"),
-            "chat_template_kwargs": payload.get("chat_template_kwargs"),
-            "max_tokens": payload.get("max_tokens"),
-            "stop": payload.get("stop"),
-        }
+        if path_only == "/v1/chat/completions":
+            key_obj = {
+                "p": path_only,
+                "s": is_stream,
+                "m": active_model,
+                "messages": payload.get("messages"),
+                "chat_template_kwargs": payload.get("chat_template_kwargs"),
+                "max_tokens": payload.get("max_tokens"),
+                "stop": payload.get("stop"),
+            }
+        else:
+            key_obj = {
+                "p": path_only,
+                "s": is_stream,
+                "m": active_model,
+                "prompt": payload.get("prompt"),
+                "max_tokens": payload.get("max_tokens"),
+                "stop": payload.get("stop"),
+            }
         cache_key = hashlib.sha256(
             json.dumps(key_obj, sort_keys=True, ensure_ascii=False).encode("utf-8")
         ).hexdigest()
@@ -700,20 +712,24 @@ class Handler(BaseHTTPRequestHandler):
             content_type = src_headers.get("Content-Type", "application/octet-stream")
             length = src_headers.get("Content-Length")
 
-            if cache_state == "owner" and cache_key and "text/event-stream" not in content_type.lower():
+            is_sse = "text/event-stream" in content_type.lower()
+            if cache_state == "owner" and cache_key and not is_sse:
                 raw = resp.read()
                 CACHE.finish(cache_key, (status, content_type, raw))
                 cache_state = "done"
                 self._send_bytes(raw, status, content_type, {"X-PLaMo-Cache": "MISS"})
                 return
 
-            if cache_state == "owner" and cache_key:
+            record_sse = (cache_state == "owner" and cache_key is not None and is_sse and status == 200)
+            if cache_state == "owner" and cache_key and not record_sse:
                 CACHE.finish(cache_key, None)
                 cache_state = "bypass"
 
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Access-Control-Allow-Origin", "*")
+            if record_sse:
+                self.send_header("X-PLaMo-Cache", "MISS")
             if length is not None:
                 self.send_header("Content-Length", length)
                 self.end_headers()
@@ -732,18 +748,32 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Transfer-Encoding", "chunked")
                 self.send_header("Cache-Control", "no-cache")
                 self.end_headers()
+                sse_buf = bytearray() if record_sse else None
+                sse_ok = False
                 try:
                     while True:
                         chunk = resp.read1(65536) if hasattr(resp, "read1") else resp.read(8192)
                         if not chunk:
                             break
+                        if sse_buf is not None:
+                            if len(sse_buf) + len(chunk) <= 2 * 1024 * 1024:
+                                sse_buf.extend(chunk)
+                            else:
+                                sse_buf = None
                         self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
                         self.wfile.flush()
                     self.wfile.write(b"0\r\n\r\n")
                     self.wfile.flush()
+                    sse_ok = True
                 except ConnectionError:
                     drop_conn = True
                     self.close_connection = True
+                if record_sse:
+                    if sse_ok and sse_buf and b"[DONE]" in sse_buf:
+                        CACHE.finish(cache_key, (status, content_type, bytes(sse_buf)))
+                    else:
+                        CACHE.finish(cache_key, None)
+                    cache_state = "done"
         finally:
             if cache_state == "owner" and cache_key:
                 CACHE.finish(cache_key, None)
