@@ -639,6 +639,27 @@ const BASE = (() => {
 })();
 const MODEL = "plamo-3-translate";
 const RESERVED = "<|plamo:";
+const RESERVED_RE = /<\|plamo:[^|>\r\n]*\|?>/g;
+function maskReserved(text) {
+  if (!text.includes(RESERVED)) return { masked: text, entries: [] };
+  let prefix = "__PLAMO_TOK_";
+  while (text.includes(prefix)) prefix += "X_";
+  const entries = [];
+  const masked = text.replace(RESERVED_RE, (match) => {
+    const token = `${prefix}${entries.length}__`;
+    entries.push([token, match]);
+    return token;
+  });
+  return { masked, entries };
+}
+function restoreReserved(text, entries) {
+  if (!entries.length) return text;
+  let out = text;
+  for (const [token, original] of entries) {
+    out = out.split(token).join(original);
+  }
+  return out;
+}
 
 const $ = (id) => document.getElementById(id);
 const q = (board, sel) => board.querySelector(sel);
@@ -987,10 +1008,7 @@ async function translateBoard(board, opts = {}) {
 
   const src = source.value.trim();
   if (!src) { setStatus("Enter some text first.", "err"); source.focus(); return; }
-  if (src.includes(RESERVED)) {
-    setStatus("Source text contains reserved “<|plamo:…|>” tokens, which the model refuses.", "err");
-    return;
-  }
+  const { masked: sendSrc, entries: reservedEntries } = maskReserved(src);
 
   if (isMobile() && !autoTrigger && document.activeElement === source) source.blur();
   const controller = new AbortController();
@@ -1021,11 +1039,11 @@ async function translateBoard(board, opts = {}) {
 
   const useChatForm = (board.dataset.target === "ja" && jaForm.value !== "auto");
   const endpoint = useChatForm ? "/v1/chat/completions" : "/v1/completions";
-  const maxTokens = Math.min(8192, Math.max(512, src.length * 2));
+  const maxTokens = Math.min(8192, Math.max(512, sendSrc.length * 2));
   const reqBody = useChatForm
     ? {
         model: MODEL,
-        messages: [{ role: "user", content: src }],
+        messages: [{ role: "user", content: sendSrc }],
         chat_template_kwargs: { target_lang: "ja", form: jaForm.value },
         temperature: 0,
         max_tokens: maxTokens,
@@ -1034,7 +1052,7 @@ async function translateBoard(board, opts = {}) {
       }
     : {
         model: MODEL,
-        prompt: buildPrompt(src, board.dataset.target),
+        prompt: buildPrompt(sendSrc, board.dataset.target),
         temperature: 0,
         max_tokens: maxTokens,
         stop: ["<|plamo:tag|>", "<|plamo:bos|>"],
@@ -1064,6 +1082,7 @@ async function translateBoard(board, opts = {}) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let rawOutput = "";
     const consumeEvents = (flush = false) => {
       let idx;
       while ((idx = buffer.indexOf("\n\n")) !== -1) {
@@ -1091,7 +1110,8 @@ async function translateBoard(board, opts = {}) {
             ? (choice.delta && choice.delta.content)
             : choice.text;
           if (t) {
-            output.value += t;
+            rawOutput += t;
+            output.value = reservedEntries.length ? restoreReserved(rawOutput, reservedEntries) : rawOutput;
             tokenChunks++;
             updateCounts(board, true);
           }
@@ -1121,7 +1141,8 @@ async function translateBoard(board, opts = {}) {
     const tps = finalTimings && finalTimings.predicted_per_second
       ? `${finalTimings.predicted_per_second.toFixed(1)} tok/s`
       : (tokenChunks > 0 && elapsedSec > 0 ? `~${(tokenChunks / elapsedSec).toFixed(1)} tok/s` : "");
-    const metrics = `${elapsedSec.toFixed(1)}s${tps ? " · " + tps : ""}`;
+    const rsvNote = reservedEntries.length ? ` · preserved ${reservedEntries.length} reserved token${reservedEntries.length > 1 ? "s" : ""}` : "";
+    const metrics = `${elapsedSec.toFixed(1)}s${tps ? " · " + tps : ""}${rsvNote}`;
 
     // Round-trip verification if explicitly enabled.
     if (autoReverse.checked && !autoTrigger) {
@@ -1453,10 +1474,6 @@ async function pasteNew(board) {
       const text = await navigator.clipboard.readText();
       if (!text || !text.trim()) {
         setStatus("Clipboard is empty.", "err");
-        return;
-      }
-      if (text.includes(RESERVED)) {
-        setStatus("Clipboard contains reserved “<|plamo:…|>” tokens.", "err");
         return;
       }
       source.value = text;
