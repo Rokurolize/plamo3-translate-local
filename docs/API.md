@@ -6,7 +6,7 @@ The manager exposes three kinds of endpoints on port 8000: control, OpenAI-compa
 
 | Method | Path | Body / result |
 |--------|------|---------------|
-| GET | `/api/status` | `{"running": bool, "model": "0.8b"\|"2b"\|"8b"\|null, "lastModel": ..., "pid": int\|null, "backendPort": 8001, "alias": "plamo-3-translate"}` |
+| GET | `/api/status` | `{"running": bool, "loading": bool, "loadingModel": ..., "model": "0.8b"\|"2b"\|"8b"\|null, "lastModel": ..., "pid": int\|null, "backendPort": 8001, "alias": "plamo-3-translate", "backend": "cuda"\|"vulkan"\|"cpu", "parallel": 64, "cacheEntries": int}` |
 | POST | `/api/switch` | `{"model": "8b"}` — validates first, unloads current model, spawns new one, waits for `/health` (up to 180 s). A failed switch leaves the old model loaded. |
 | POST | `/api/stop` | Unloads the model server; manager and WebUI stay up. |
 | POST | `/api/restart` | Reloads `lastModel`. |
@@ -66,7 +66,11 @@ Simpler for third-party tools. The model's Jinja template accepts `chat_template
 - Do not put raw `<|plamo:...|>` tokens into ordinary messages — that previously produced `Unable to generate parser for this template ... message content must not contain reserved PFML tokens`. Use the raw-completions path for PFML.
 - `translate_test.py` exercises this path with both directions.
 
-## Immersive Translate (browser extension)
+## Immersive Translate (browser extension, v1.36.2+)
+
+`manager.py` launches `llama-server` with `-np 64 --kv-unified --backend-sampling --samplers temperature --temp 0 --cache-ram 512 --prio 2 -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -b 2048 -ub 1024 -sm none` for continuous batching, injects missing `stop` / `temperature` / proportional `max_tokens` defaults on `/v1/chat/completions`, closes upstream sockets immediately on client abort, and caches identical non-streaming requests (`X-PLaMo-Cache: HIT|COALESCED|MISS`).
+
+Because PLaMo 3 Translate is **not instruction-tuned**, disable Immersive Translate's multi-paragraph merging (`%%` / `aiBatch`) and cap its hidden `concurrencyLimit` (default `200`) to match `-np`:
 
 | Setting | Value |
 |---------|-------|
@@ -74,12 +78,53 @@ Simpler for third-party tools. The model's Jinja template accepts `chat_template
 | Model | `plamo-3-translate` |
 | API key | any non-empty string (the manager ignores it on loopback) |
 | Prompt template | `{{text}}` |
-| Request body | `{"temperature": 0}` is fine |
-| Rate limit | 2–3 requests/s (5/s is OK with 0.8b) |
-| maxTextLengthPerRequest | 1200–2000 characters |
-| System prompt | `[plamo-translate]\ntarget_lang=auto` for ja↔en auto-detection, or `target_lang=ja` to force Japanese |
+| System prompt | empty `""` (post-2026-11-08 GGUF auto-detects `ja ↔ en`), or `[plamo-translate]\ntarget_lang=ja` |
+| `concurrencyLimit`, `limit` & `interval` | `concurrencyLimit: 48` (or `64`), `limit: 200`, `interval: 1` (do not use `0`; falsy falls back to `1250 ms`) |
+| `maxTextGroupLengthPerRequest` | `1` (send 1 paragraph per request in parallel) |
+| `maxTextLengthPerRequest` | `1200` characters |
 
-Over Tailscale, use the Funnel URL with `/v1/chat/completions` and set the API key to the gate token (sent as `Authorization: Bearer <token>`).
+Recommended JSON under **Developer Settings → Edit Full User Config** (`translationServices`):
+
+```json
+{
+  "openai-custom": {
+    "name": "PLaMo 3 Translate (Local)",
+    "type": "openai",
+    "provider": "custom",
+    "apiUrl": "http://127.0.0.1:8000/v1/chat/completions",
+    "APIKEY": "sk-local",
+    "model": "plamo-3-translate",
+    "limit": 200,
+    "interval": 1,
+    "concurrencyLimit": 48,
+    "maxTextGroupLengthPerRequest": 1,
+    "maxTextGroupLengthPerRequestForSubtitle": 1,
+    "maxTextLengthPerRequest": 2400,
+    "requestTimeout": 60000,
+    "translationDebounce": 30,
+    "enableFallback": false,
+    "enableRichTranslate": false,
+    "dualEnableRichTranslate": false,
+    "translationEnableRichTranslate": false,
+    "enableAIContext": false,
+    "strictPrompt": true,
+    "aiBatch": { "mode": "custom" },
+    "systemPrompt": "",
+    "prompt": "{{text}}",
+    "multipleSystemPrompt": "",
+    "multiplePrompt": "{{text}}",
+    "subtitleSystemPrompt": "",
+    "subtitlePrompt": "{{text}}",
+    "bodyConfigs": {
+      "temperature": 0,
+      "max_tokens": 1536,
+      "stop": ["<|plamo:tag|>", "<|plamo:bos|>"]
+    }
+  }
+}
+```
+
+For non-EN/JA pages or polite Japanese output, add `langOverrides` using `chat_template_kwargs` (for example `{"target_lang": "ja", "form": "polite"}`). Over Tailscale, point `apiUrl` to your Funnel URL + `/v1/chat/completions` and set `APIKEY` to the gate token (`Authorization: Bearer <token>`).
 
 ## Limits
 
@@ -90,7 +135,7 @@ Over Tailscale, use the Funnel URL with `/v1/chat/completions` and set the API k
 ## Public / gated access
 
 ```bash
-# Browser: one-time token in the URL sets a 30-day cookie and redirects to the clean path
+# Browser: one-time token in the URL sets a sliding 180-day cookie and redirects to the clean path
 curl -L "https://<host>.ts.net:10000/plamo/?token=<token>"
 
 # API clients: bearer token, no cookie needed

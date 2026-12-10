@@ -2,34 +2,50 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#2f6fdd">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="PLaMo 3">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
 <title>PLaMo 3 Translate</title>
 <style>
   :root {
     --bg: #f6f7f9;
     --pane: #ffffff;
+    --pane-alt: #f0f2f6;
     --text: #1f2328;
-    --muted: #6a737d;
+    --muted: #656d76;
     --border: #d8dce1;
     --accent: #2f6fdd;
+    --accent-soft: rgba(47, 111, 221, 0.12);
     --accent-text: #ffffff;
     --ok: #1a7f37;
+    --warn: #9a6700;
     --err: #c0392b;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #14171c;
       --pane: #1d2128;
+      --pane-alt: #252a33;
       --text: #e6e9ee;
       --muted: #9aa4b2;
       --border: #333a45;
       --accent: #5b93ec;
+      --accent-soft: rgba(91, 147, 236, 0.16);
       --accent-text: #10131a;
       --ok: #4ac26b;
+      --warn: #e3b341;
       --err: #ff8a80;
     }
   }
   * { box-sizing: border-box; }
+  html, body {
+    overscroll-behavior-y: contain;
+  }
   body {
     margin: 0;
     font-family: system-ui, "Segoe UI", "Yu Gothic UI", "Hiragino Kaku Gothic ProN", sans-serif;
@@ -37,78 +53,133 @@
     color: var(--text);
     display: flex;
     flex-direction: column;
-    min-height: 100vh;
-  }
-  .topbar {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 6px 12px 0;
-    min-height: 34px;
-  }
-  .topbar #status {
-    flex: 1;
-    min-width: 0;
-    font-size: 0.8rem;
-    color: var(--muted);
-    white-space: nowrap;
+    height: 100vh;
+    height: 100dvh;
     overflow: hidden;
-    text-overflow: ellipsis;
   }
-  #status.ok { color: var(--ok); }
-  #status.err { color: var(--err); }
-  #status.busy { color: var(--muted); }
-  #menuBtn {
-    padding: 6px 12px;
-    font-size: 1rem;
-    line-height: 1;
-    flex: 0 0 auto;
+  button, select, input[type="checkbox"] {
+    touch-action: manipulation;
   }
-  .dir-tabs { display: none; }
-  #modelBadge { display: none; }
-  #menuPanel {
-    position: absolute;
-    top: 40px;
-    right: 12px;
-    z-index: 20;
-    display: none;
-    flex-direction: column;
-    gap: 10px;
-    padding: 12px;
-    background: var(--pane);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    box-shadow: 0 8px 28px rgba(0,0,0,.35);
-  }
-  #menuPanel.open { display: flex; }
   select, button {
     font: inherit;
     color: var(--text);
     background: var(--pane);
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 8px 12px;
+    padding: 6px 10px;
   }
   button { cursor: pointer; }
-  button:hover { border-color: var(--accent); }
-  button.primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--accent-text);
-    font-weight: 600;
-    min-width: 130px;
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:focus-visible, select:focus-visible, .resize-handle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
-  button:disabled { opacity: 0.6; cursor: default; }
-  .autolabel { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; color: var(--muted); cursor: pointer; white-space: nowrap; }
-  .autolabel input { accent-color: var(--accent); width: 16px; height: 16px; cursor: pointer; flex: 0 0 auto; }
-  .modelctl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  button:disabled, select:disabled { opacity: 0.55; cursor: default; }
 
+  /* ---- Topbar (Desktop: inline controls; Mobile: tabs + menu button) ---- */
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 16px 4px;
+    min-height: 44px;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+  }
+  .dir-tabs { display: none; }
+  #menuBtn { display: none; }
+  #modelBadge { display: none; }
+
+  /* On desktop, #menuPanel sits inline inside .topbar */
+  #menuPanel {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    flex: 0 0 auto;
+  }
+  .model-seg {
+    display: inline-flex;
+    background: var(--pane);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .model-seg button {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    padding: 4px 10px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    border-radius: 6px;
+  }
+  .model-seg button.active {
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+  .backend-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--pane);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .backend-pill .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+  .backend-pill.on .dot { background: var(--ok); }
+  .backend-pill.loading .dot { background: var(--warn); animation: pulse 1s ease-in-out infinite; }
+  .backend-pill.off .dot { background: var(--err); }
+  @keyframes pulse { 0%,100% { opacity: .35; } 50% { opacity: 1; } }
+
+  .modelctl { display: inline-flex; align-items: center; gap: 6px; }
+  .modelctl button { padding: 4px 10px; font-size: 0.8rem; }
+  .opts-row { display: inline-flex; align-items: center; gap: 10px; }
+  .autolabel {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.8rem;
+    color: var(--muted);
+    cursor: pointer;
+    white-space: nowrap;
+    user-select: none;
+  }
+  .autolabel input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; margin: 0; }
+
+  .topbar #status {
+    flex: 1 1 auto;
+    min-width: 120px;
+    font-size: 0.8rem;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: right;
+  }
+  #status.ok { color: var(--ok); }
+  #status.warn { color: var(--warn); }
+  #status.err { color: var(--err); }
+  #status.busy { color: var(--muted); }
+
+  /* ---- Boards ---- */
   .boards {
     display: flex;
     flex-direction: row;
     gap: 12px;
-    padding: 10px 16px 6px;
-    flex: 1;
+    padding: 6px 16px 12px;
+    flex: 1 1 0;
     min-height: 0;
   }
   .board {
@@ -116,6 +187,7 @@
     flex-direction: column;
     flex: 1 1 0;
     min-width: 0;
+    min-height: 0;
     background: var(--pane);
     border: 1px solid var(--border);
     border-radius: 12px;
@@ -124,7 +196,7 @@
   .board-body {
     display: flex;
     flex-direction: column;
-    flex: 1;
+    flex: 1 1 0;
     min-height: 0;
     gap: 4px;
     padding: 8px;
@@ -137,11 +209,15 @@
     border: 1px solid var(--border);
     border-radius: 8px;
     overflow: hidden;
+    transition: border-color 0.12s ease;
   }
-  /* Short input stays ~3 lines; the result gets all remaining room */
-  .io-src { flex: 0 0 auto; height: calc(6.5em + 32px); }  /* label + ~3-line field; drag handle overrides */
-  .io-out { flex: 1 1 0; }
-  /* Draggable divider between the original and translation boxes */
+  .io:focus-within {
+    border-color: var(--accent);
+  }
+  /* Balanced default split on desktop (38% source / 62% output); drag handle overrides */
+  .io-src { flex: 0 0 38%; min-height: 110px; }
+  .io-out { flex: 1 1 0; min-height: 110px; }
+
   .resize-handle {
     flex: 0 0 auto;
     height: 10px;
@@ -162,19 +238,30 @@
   .resize-handle:hover::after, .resize-handle:focus-visible::after,
   body.resizing .resize-handle::after { background: var(--accent); }
   body.resizing { cursor: row-resize; user-select: none; }
+
   .io .label {
     display: flex;
-    justify-content: space-between;
     align-items: center;
     gap: 6px;
-    padding: 4px 8px;
+    padding: 5px 8px;
     font-size: 0.8rem;
     color: var(--muted);
+    background: var(--pane-alt);
     border-bottom: 1px solid var(--border);
+    flex: 0 0 auto;
   }
-  .io-src .label .name, .io-out .label .name { white-space: nowrap; }
-  .io-src .label .count, .io-out .label .count { margin-left: auto; white-space: nowrap; }
-  .io-src .label button, .io-out .label button {
+  .dir-badge {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    white-space: nowrap;
+  }
+  .io .label .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .io .label .count { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .io .label button, .io .label select {
     padding: 3px 8px;
     font-size: 0.78rem;
     border-radius: 6px;
@@ -185,24 +272,41 @@
     background: var(--accent);
     border-color: var(--accent);
     color: var(--accent-text);
+    min-width: 82px;
   }
-  .io-src .label .pasteBtn {
-    padding: 2px 7px;
-    font-size: 1rem;
-    line-height: 1.1;
+  .io-src .label .translateBtn.stopping {
+    background: var(--err);
+    border-color: var(--err);
+    color: #ffffff;
   }
-  .io-out .label .copyBtn {
-    padding: 2px 7px;
-    font-size: 1rem;
-    line-height: 1.1;
+  .icon-btn {
+    min-width: 30px;
+    padding: 2px 7px !important;
+    font-size: 0.95rem !important;
+    line-height: 1.2;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
-  .label-actions { display: flex; align-items: center; gap: 4px; }
-  /* Transparent textarea over a mirrored text layer that paints the active paragraph */
-  .field { position: relative; flex: 1; min-height: 0; width: 100%; display: flex; }
-  .field textarea { min-width: 0; width: 100%; }
+  .clearBtn { color: var(--muted); }
+  .clearBtn:hover:not(:disabled) { color: var(--err); border-color: var(--err); }
+  .undoBtn { display: none; color: var(--accent); }
+  .undoBtn.visible { display: inline-flex; }
+  .shareBtn { display: none; }
+  .shareBtn.supported { display: inline-flex; }
+  .formSelect {
+    font-size: 0.75rem !important;
+    padding: 2px 6px !important;
+    color: var(--muted);
+  }
+  .label-actions { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; }
+
+  /* Transparent textarea over mirrored text layer */
+  .field { position: relative; flex: 1 1 0; min-height: 0; width: 100%; display: flex; }
   .mirror {
     position: absolute;
     top: 0; left: 0;
+    height: 100%;
     overflow: hidden;
     pointer-events: none;
     white-space: pre-wrap;
@@ -222,23 +326,13 @@
     box-decoration-break: clone;
     -webkit-box-decoration-break: clone;
   }
-  .field textarea {
+  textarea {
     position: relative;
-    flex: 1;
-    background: transparent;
-    caret-color: var(--text);
-  }
-  .io-src .field { flex: 1 1 auto; width: 100%; min-height: 0; }
-  .io-src .field textarea, .io-src .mirror {
+    flex: 1 1 0;
+    min-width: 0;
+    width: 100%;
     height: 100%;
     min-height: 0;
-  }
-  .io-out .field textarea, .io-out .mirror { min-height: 0; }
-  /* The highlight mirror MUST have a definite height, otherwise it grows to
-     its content and scrollTop is stuck at 0 while the textarea scrolls. */
-  .io-out .mirror { height: 100%; }
-  textarea {
-    flex: 1;
     resize: none;
     border: 0;
     outline: none;
@@ -246,22 +340,19 @@
     font: inherit;
     font-size: 1rem;
     line-height: 1.6;
-    background: var(--pane);
+    background: transparent;
     color: var(--text);
-    min-height: 120px;
+    caret-color: var(--text);
   }
-  .io-src textarea {
-    flex: 0 0 auto;
-    height: 6.5em;      /* 3 lines at 1.6 line-height, plus padding */
-    min-height: 6.5em;
-  }
-  .io-out textarea { min-height: 0; }
 
-  @media (max-width: 900px) {
-    body { height: 100vh; height: 100dvh; overflow: hidden; }
+  /* Bottom thumb-zone dock: hidden on desktop */
+  .mobile-dock { display: none; }
+
+  /* ---- Smartphone & Landscape Phone Layout ---- */
+  @media (max-width: 900px), (pointer: coarse) and (max-height: 500px) {
     .topbar {
       flex-wrap: wrap;
-      padding: calc(6px + env(safe-area-inset-top)) 10px 4px;
+      padding: calc(6px + env(safe-area-inset-top)) calc(10px + env(safe-area-inset-right)) 4px calc(10px + env(safe-area-inset-left));
       gap: 6px 8px;
       min-height: 0;
     }
@@ -276,83 +367,156 @@
     }
     .dir-tab {
       flex: 1 1 0;
-      min-height: 36px;
+      min-height: 44px;
       border: 0;
       border-radius: 7px;
       background: transparent;
       color: var(--muted);
-      font-size: 0.88rem;
+      font-size: 0.9rem;
       font-weight: 600;
       padding: 6px 8px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 6px;
-      position: relative;
     }
     .dir-tab.active { background: var(--accent); color: var(--accent-text); }
     .tab-dot { display: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; }
     .dir-tab.has-update:not(.active) .tab-dot, .dir-tab.translating:not(.active) .tab-dot { display: inline-block; }
-    .dir-tab.translating:not(.active) .tab-dot { animation: tabPulse 1.1s ease-in-out infinite; }
-    @keyframes tabPulse { 0%,100% { opacity: .35; transform: scale(.8); } 50% { opacity: 1; transform: scale(1.15); } }
-    #menuBtn { display: inline-flex; align-items: center; gap: 6px; min-height: 42px; padding: 6px 12px; border-radius: 10px; }
-    #modelBadge { display: inline; font-size: 0.78rem; font-weight: 600; color: var(--muted); }
+    .dir-tab.translating:not(.active) .tab-dot { animation: pulse 1.1s ease-in-out infinite; }
+
+    #menuBtn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 44px;
+      min-width: 44px;
+      padding: 6px 12px;
+      border-radius: 10px;
+      font-size: 1rem;
+      flex: 0 0 auto;
+    }
+    #modelBadge { display: inline; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
     #modelBadge:empty { display: none; }
-    #status { order: 3; flex: 1 0 100%; white-space: normal; line-height: 1.35; padding: 2px 4px; font-size: 0.78rem; }
-    #status:empty { display: none; }
-    .boards { flex-direction: column; overflow: hidden; padding: 6px 10px calc(10px + env(safe-area-inset-bottom)); gap: 0; }
-    .board { display: none; flex: 1 1 0; min-height: 0; background: transparent; border: 0; border-radius: 0; overflow: visible; }
+
+    .topbar #status {
+      order: 3;
+      flex: 1 0 100%;
+      text-align: left;
+      white-space: normal;
+      line-height: 1.35;
+      padding: 2px 4px;
+      font-size: 0.8rem;
+    }
+    .topbar #status:empty { display: none; }
+
+    /* Turn #menuPanel into a floating popover on mobile */
+    #menuPanel {
+      position: fixed;
+      top: calc(58px + env(safe-area-inset-top));
+      right: calc(10px + env(safe-area-inset-right));
+      z-index: 30;
+      display: none;
+      flex-direction: column;
+      align-items: stretch;
+      min-width: 260px;
+      max-width: calc(100vw - 20px);
+      padding: 14px;
+      gap: 12px;
+      background: var(--pane);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: 0 10px 30px rgba(0,0,0,.38);
+    }
+    #menuPanel.open { display: flex; }
+    #menuPanel .model-seg { width: 100%; }
+    #menuPanel .model-seg button { flex: 1 1 0; min-height: 44px; font-size: 0.9rem; }
+    #menuPanel .modelctl { width: 100%; }
+    #menuPanel .modelctl button { flex: 1 1 0; min-height: 44px; font-size: 0.9rem; }
+    #menuPanel .opts-row { flex-direction: column; align-items: stretch; gap: 6px; }
+    #menuPanel .autolabel { min-height: 44px; font-size: 0.95rem; gap: 10px; }
+    #menuPanel .autolabel input { width: 20px; height: 20px; }
+
+    .boards {
+      flex-direction: column;
+      overflow: hidden;
+      padding: 4px calc(10px + env(safe-area-inset-right)) 6px calc(10px + env(safe-area-inset-left));
+      gap: 0;
+    }
+    .board {
+      display: none;
+      flex: 1 1 0;
+      min-height: 0;
+      background: transparent;
+      border: 0;
+      border-radius: 0;
+      overflow: visible;
+    }
     .board.active { display: flex; }
-    .board-body { padding: 0; gap: 0; flex: 1 1 0; min-height: 0; }
+    .board-body { padding: 0; gap: 0; }
     .io { background: var(--pane); border: 1px solid var(--border); border-radius: 12px; }
-    .io-src { flex: 0 0 38%; height: auto; min-height: 128px; }
-    .io-out { flex: 1 1 0; min-height: 120px; }
-    .resize-handle { height: 20px; }
-    .resize-handle::after { width: 44px; height: 4px; }
-    textarea, .io-src .field textarea, .io-src .mirror, .io-out textarea, .io-out .mirror {
+    .io-src { flex: 0 0 38%; min-height: 100px; }
+    .io-out { flex: 1 1 0; min-height: 100px; }
+    .dir-badge { display: none; }
+    .resize-handle { height: 22px; }
+    .resize-handle::after { width: 48px; height: 4px; }
+
+    textarea, .mirror {
       font-size: 16px;
       line-height: 1.55;
       padding: 10px 12px;
     }
-    .io-src .field textarea, .io-src .mirror, .io-out .field textarea, .io-out .mirror { height: 100%; min-height: 0; }
-    .io .label { padding: 6px 8px; gap: 8px; font-size: 0.82rem; }
-    .io-src .label .name, .io-out .label .name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-    .io-src .label .pasteBtn, .io-out .label .copyBtn {
-      min-width: 36px;
-      min-height: 36px;
-      padding: 4px 8px;
-      font-size: 1.05rem;
-      line-height: 1;
+    .io .label { padding: 6px 10px; gap: 8px; font-size: 0.82rem; }
+    /* Primary actions move to bottom thumb dock on mobile; keep compact header clean */
+    .io .label .pasteBtn,
+    .io .label .clearBtn,
+    .io .label .translateBtn,
+    .io .label .copyBtn,
+    .io .label .swapBtn { display: none; }
+    .io .label .formSelect { font-size: 16px !important; min-height: 36px; }
+    .io .label .icon-btn { min-width: 40px; min-height: 40px; }
+
+    /* Bottom thumb-zone action dock */
+    .mobile-dock {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px calc(10px + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left));
+      background: var(--pane);
+      border-top: 1px solid var(--border);
+      flex: 0 0 auto;
+    }
+    .mobile-dock button {
+      min-height: 44px;
+      min-width: 44px;
+      border-radius: 10px;
+      font-size: 0.9rem;
+      font-weight: 600;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      border-radius: 8px;
+      gap: 4px;
+      padding: 6px 10px;
     }
-    .io-src .label .translateBtn { min-height: 36px; padding: 6px 14px; font-size: 0.85rem; border-radius: 8px; }
-    #menuPanel {
-      position: fixed;
-      top: calc(54px + env(safe-area-inset-top));
-      right: 10px;
-      left: auto;
-      min-width: 240px;
-      max-width: calc(100vw - 20px);
-      padding: 14px;
-      gap: 12px;
-      border-radius: 12px;
+    .mobile-dock .dock-primary {
+      flex: 1 1 auto;
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-text);
     }
-    #menuPanel select { font-size: 16px; min-height: 40px; width: 100%; }
-    #menuPanel .modelctl { width: 100%; }
-    #menuPanel .modelctl button { flex: 1 1 0; min-height: 40px; }
-    #menuPanel .autolabel { min-height: 36px; font-size: 0.95rem; gap: 10px; }
-    #menuPanel .autolabel input { width: 20px; height: 20px; }
+    .mobile-dock .dock-primary.stopping {
+      background: var(--err);
+      border-color: var(--err);
+      color: #ffffff;
+    }
+    .mobile-dock .dock-clear { color: var(--muted); }
   }
-  @media (max-width: 900px) and (max-height: 460px) {
+  @media (max-width: 900px) and (max-height: 520px), (pointer: coarse) and (max-height: 500px) {
     body { height: auto; min-height: 100dvh; overflow-y: auto; }
-    .board.active { min-height: 360px; }
+    .board.active { min-height: 320px; }
   }
   @media (max-width: 400px) {
-    .io-src .label .count, .io-out .label .count { display: none; }
-    .io-src .label .name, .io-out .label .name { margin-right: auto; }
+    .io .label .count { display: none; }
   }
 </style>
 </head>
@@ -362,50 +526,58 @@
     <button class="dir-tab active" role="tab" aria-selected="true" data-board="ja-en" type="button">JA → EN<span class="tab-dot" aria-hidden="true"></span></button>
     <button class="dir-tab" role="tab" aria-selected="false" data-board="en-ja" type="button">EN → JA<span class="tab-dot" aria-hidden="true"></span></button>
   </div>
+
+  <div id="menuPanel" aria-label="Model and options">
+    <div class="model-seg" role="group" aria-label="Model size">
+      <button type="button" data-model="0.8b" title="0.8B — fastest">0.8B</button>
+      <button type="button" data-model="2b" title="2B — balanced">2B</button>
+      <button type="button" data-model="8b" title="8B — highest quality">8B</button>
+    </div>
+    <span id="backendPill" class="backend-pill off" title="Model server status"><span class="dot"></span><span id="backendText">Checking…</span></span>
+    <span class="modelctl">
+      <button id="restartBtn" type="button" title="Restart the model server (reload current model)">Restart</button>
+      <button id="powerBtn" type="button" title="Unload or start the model server">Stop</button>
+    </span>
+    <span class="opts-row">
+      <label class="autolabel" title="After translating, automatically back-translate in the other panel (doubles GPU time)">
+        <input type="checkbox" id="autoReverse"> Auto reverse
+      </label>
+      <label class="autolabel" title="Highlight the active paragraph in both fields">
+        <input type="checkbox" id="highlightSync" checked> Highlight
+      </label>
+      <label class="autolabel" title="Follow the matching paragraph when scrolling or clicking">
+        <input type="checkbox" id="syncScroll" checked> Sync scroll
+      </label>
+    </span>
+  </div>
+
   <span id="status" role="status"></span>
-  <button id="menuBtn" title="Model, server and options" aria-label="Open menu"><span id="modelBadge"></span><span aria-hidden="true">☰</span></button>
-</div>
-<div id="menuPanel">
-  <span class="modelctl">
-    <select id="modelSelect" aria-label="Model to use" title="Switch the loaded model">
-      <option value="8b">8B (quality)</option>
-      <option value="2b">2B (balanced)</option>
-      <option value="0.8b" selected>0.8B (speed)</option>
-    </select>
-  </span>
-  <span class="modelctl">
-    <button id="restartBtn" title="Restart the model server (reload the current model)">Restart</button>
-    <button id="powerBtn" title="Unload the model (stop the model server)">Stop</button>
-  </span>
-  <label class="autolabel" title="After each translation, translate the result back in the other panel for verification">
-    <input type="checkbox" id="autoReverse" checked> Auto reverse
-  </label>
-  <label class="autolabel" title="Highlight the paragraph you are reading in both fields">
-    <input type="checkbox" id="highlightSync" checked> Highlight
-  </label>
-  <label class="autolabel" title="Follow the matching paragraph in the other field when you scroll or click it">
-    <input type="checkbox" id="syncScroll" checked> Sync scroll
-  </label>
+  <button id="menuBtn" type="button" title="Model, server and options" aria-label="Open menu"><span id="modelBadge"></span><span aria-hidden="true">☰</span></button>
 </div>
 
 <main class="boards">
-  <section class="board active" id="ja-en" data-target="en">
+  <section class="board active" id="ja-en" data-target="en" data-label="JA → EN">
     <div class="board-body">
       <div class="io io-src">
         <div class="label">
-          <button class="pasteBtn" title="Paste clipboard text here (replaces both boxes and translates). If the clipboard is empty, clear both boxes." aria-label="Paste from clipboard, or clear if the clipboard is empty">📋</button>
+          <button class="pasteBtn icon-btn" type="button" title="Paste clipboard text and translate immediately" aria-label="Paste from clipboard">📋</button>
+          <span class="dir-badge">JA → EN</span>
           <span class="name">Original (Japanese)</span>
           <span class="count"><span class="srcCount">0</span> chars</span>
           <span class="label-actions">
-            <button class="translateBtn" title="Translate this text">Translate</button>
+            <button class="undoBtn icon-btn" type="button" title="Undo clear" aria-label="Undo clear">↩</button>
+            <button class="clearBtn icon-btn" type="button" title="Clear both boxes in this panel" aria-label="Clear both boxes">✕</button>
+            <button class="translateBtn" type="button" title="Translate (Ctrl+Enter)">Translate</button>
           </span>
         </div>
-        <div class="field"><div class="mirror" aria-hidden="true"></div><textarea class="source" placeholder="日本語のテキストを貼り付け…" autofocus></textarea></div>
+        <div class="field"><div class="mirror" aria-hidden="true"></div><textarea class="source" placeholder="日本語のテキストを貼り付け… (Ctrl+Enter)" autofocus></textarea></div>
       </div>
-      <div class="resize-handle" role="separator" aria-orientation="horizontal" aria-label="Drag to resize the original and translation boxes" tabindex="0" title="Drag to resize the two boxes (arrow keys also work)"></div>
+      <div class="resize-handle" role="separator" aria-orientation="horizontal" aria-label="Drag to resize boxes (double-click to reset)" tabindex="0" title="Drag to resize (double-click to reset)"></div>
       <div class="io io-out">
         <div class="label">
-          <button class="copyBtn" title="Copy this translation to the clipboard" aria-label="Copy translation to clipboard">⧉</button>
+          <button class="copyBtn icon-btn" type="button" title="Copy translation to clipboard" aria-label="Copy translation">⧉</button>
+          <button class="swapBtn icon-btn" type="button" title="Send this translation to the EN → JA panel" aria-label="Send to other panel">⇄</button>
+          <button class="shareBtn icon-btn" type="button" title="Share translation" aria-label="Share translation">↗</button>
           <span class="name">Translation (English)</span>
           <span class="count"><span class="dstCount">0</span> chars</span>
         </div>
@@ -414,23 +586,33 @@
     </div>
   </section>
 
-  <section class="board" id="en-ja" data-target="ja">
+  <section class="board" id="en-ja" data-target="ja" data-label="EN → JA">
     <div class="board-body">
       <div class="io io-src">
         <div class="label">
-          <button class="pasteBtn" title="Paste clipboard text here (replaces both boxes and translates). If the clipboard is empty, clear both boxes." aria-label="Paste from clipboard, or clear if the clipboard is empty">📋</button>
+          <button class="pasteBtn icon-btn" type="button" title="Paste clipboard text and translate immediately" aria-label="Paste from clipboard">📋</button>
+          <span class="dir-badge">EN → JA</span>
           <span class="name">Original (English)</span>
           <span class="count"><span class="srcCount">0</span> chars</span>
           <span class="label-actions">
-            <button class="translateBtn" title="Translate this text">Translate</button>
+            <select class="formSelect" id="jaForm" title="Japanese style (plain / polite)" aria-label="Japanese style">
+              <option value="auto">Auto</option>
+              <option value="polite">Polite</option>
+              <option value="plain">Plain</option>
+            </select>
+            <button class="undoBtn icon-btn" type="button" title="Undo clear" aria-label="Undo clear">↩</button>
+            <button class="clearBtn icon-btn" type="button" title="Clear both boxes in this panel" aria-label="Clear both boxes">✕</button>
+            <button class="translateBtn" type="button" title="Translate (Ctrl+Enter)">Translate</button>
           </span>
         </div>
-        <div class="field"><div class="mirror" aria-hidden="true"></div><textarea class="source" placeholder="Paste English text here…"></textarea></div>
+        <div class="field"><div class="mirror" aria-hidden="true"></div><textarea class="source" placeholder="Paste English text here… (Ctrl+Enter)"></textarea></div>
       </div>
-      <div class="resize-handle" role="separator" aria-orientation="horizontal" aria-label="Drag to resize the original and translation boxes" tabindex="0" title="Drag to resize the two boxes (arrow keys also work)"></div>
+      <div class="resize-handle" role="separator" aria-orientation="horizontal" aria-label="Drag to resize boxes (double-click to reset)" tabindex="0" title="Drag to resize (double-click to reset)"></div>
       <div class="io io-out">
         <div class="label">
-          <button class="copyBtn" title="Copy this translation to the clipboard" aria-label="Copy translation to clipboard">⧉</button>
+          <button class="copyBtn icon-btn" type="button" title="Copy translation to clipboard" aria-label="Copy translation">⧉</button>
+          <button class="swapBtn icon-btn" type="button" title="Send this translation to the JA → EN panel" aria-label="Send to other panel">⇄</button>
+          <button class="shareBtn icon-btn" type="button" title="Share translation" aria-label="Share translation">↗</button>
           <span class="name">Translation (Japanese)</span>
           <span class="count"><span class="dstCount">0</span> chars</span>
         </div>
@@ -440,35 +622,146 @@
   </section>
 </main>
 
+<nav class="mobile-dock" aria-label="Quick actions">
+  <button id="dockPaste" type="button" title="Paste and translate" aria-label="Paste">📋</button>
+  <button id="dockTranslate" class="dock-primary" type="button">Translate</button>
+  <button id="dockCopy" type="button" title="Copy translation" aria-label="Copy">⧉</button>
+  <button id="dockSwap" type="button" title="Send translation to other direction" aria-label="Swap">⇄</button>
+  <button id="dockClear" class="dock-clear" type="button" title="Clear boxes" aria-label="Clear">✕</button>
+</nav>
+
 <script>
 "use strict";
-// Same origin (served by manager.py, which proxies /v1/* to llama-server).
-// Works at http://127.0.0.1:8000/ and behind the Tailscale Funnel path prefix (/plamo/).
-const BASE = location.pathname.startsWith('/plamo') ? '/plamo' : '';
+// Detect path prefix dynamically (works at / or behind /plamo/ or any custom --public-path).
+const BASE = (() => {
+  const p = location.pathname.replace(/\/index\.html$/, '').replace(/\/+$/, '');
+  return p === '' ? '' : p;
+})();
 const MODEL = "plamo-3-translate";
-const RESERVED = "<|plamo:";  // the model rejects these inside source text
+const RESERVED = "<|plamo:";
 
 const $ = (id) => document.getElementById(id);
 const q = (board, sel) => board.querySelector(sel);
-const status = $("status");
+const statusEl = $("status");
 const BOARDS = Array.from(document.querySelectorAll('.board'));
-const modelSelect = $("modelSelect"), powerBtn = $("powerBtn"), restartBtn = $("restartBtn");
+const modelButtons = Array.from(document.querySelectorAll('.model-seg button'));
+const powerBtn = $("powerBtn"), restartBtn = $("restartBtn");
+const backendPill = $("backendPill"), backendText = $("backendText");
 const autoReverse = $("autoReverse"), syncScroll = $("syncScroll"), highlightSync = $("highlightSync");
-const menuBtn = $("menuBtn"), menuPanel = $("menuPanel");
+const jaForm = $("jaForm");
+const menuBtn = $("menuBtn"), menuPanel = $("menuPanel"), modelBadge = $("modelBadge");
+const dockPaste = $("dockPaste"), dockTranslate = $("dockTranslate"), dockCopy = $("dockCopy");
+const dockSwap = $("dockSwap"), dockClear = $("dockClear");
+
+const MODEL_LABEL = { "8b": "8B", "2b": "2B", "0.8b": "0.8B" };
+let currentModel = "0.8b";
+let serverBusy = false;
+let pollTimer = null;
+
+const MOBILE_MQ = window.matchMedia('(max-width: 900px), (pointer: coarse) and (max-height: 500px)');
+const isMobile = () => MOBILE_MQ.matches;
+const activeBoard = () => BOARDS.find(b => b.classList.contains('active')) || BOARDS[0];
+const tabFor = (board) => document.querySelector(`.dir-tab[data-board="${board.id}"]`);
+
+// ---- preferences persistence -----------------------------------------------
+function loadBool(key, fallback) {
+  try {
+    const v = localStorage.getItem(key);
+    if (v === '1') return true;
+    if (v === '0') return false;
+  } catch (_) {}
+  return fallback;
+}
+function saveBool(key, val) {
+  try { localStorage.setItem(key, val ? '1' : '0'); } catch (_) {}
+}
+autoReverse.checked = loadBool('plamo-opt-autoReverse', false);
+highlightSync.checked = loadBool('plamo-opt-highlightSync', true);
+syncScroll.checked = loadBool('plamo-opt-syncScroll', true);
+try {
+  const savedForm = localStorage.getItem('plamo-opt-jaForm');
+  if (savedForm && ['auto', 'polite', 'plain'].includes(savedForm)) jaForm.value = savedForm;
+} catch (_) {}
+
+autoReverse.addEventListener('change', () => saveBool('plamo-opt-autoReverse', autoReverse.checked));
+highlightSync.addEventListener('change', () => {
+  saveBool('plamo-opt-highlightSync', highlightSync.checked);
+  BOARDS.forEach(b => b._updateHighlight && b._updateHighlight(q(b, '.source')));
+});
+syncScroll.addEventListener('change', () => {
+  saveBool('plamo-opt-syncScroll', syncScroll.checked);
+  BOARDS.forEach(b => b._updateHighlight && b._updateHighlight(q(b, '.source')));
+});
+jaForm.addEventListener('change', () => {
+  try { localStorage.setItem('plamo-opt-jaForm', jaForm.value); } catch (_) {}
+});
+
+// ---- menu & global Escape ---------------------------------------------------
 menuBtn.addEventListener("click", () => menuPanel.classList.toggle("open"));
 document.addEventListener("click", (e) => {
-  if (menuPanel.classList.contains("open") && !menuPanel.contains(e.target) && !menuBtn.contains(e.target)) menuPanel.classList.remove("open");
+  if (menuPanel.classList.contains("open") && !menuPanel.contains(e.target) && !menuBtn.contains(e.target)) {
+    menuPanel.classList.remove("open");
+  }
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") menuPanel.classList.remove("open");
+  if (e.key !== "Escape") return;
+  if (menuPanel.classList.contains("open")) {
+    menuPanel.classList.remove("open");
+  } else if (BOARDS.some(b => b._controller)) {
+    abortAll();
+    setStatus("Stopped. Partial translation kept.", "busy");
+  }
 });
-const MODEL_LABEL = { "8b": "8B", "2b": "2B", "0.8b": "0.8B" };
-const modelBadge = $("modelBadge");
-const isMobile = () => window.matchMedia('(max-width: 900px)').matches;
-const tabFor = (board) => document.querySelector(`.dir-tab[data-board="${board.id}"]`);
-function updateModelBadge(model, running = true) {
-  modelBadge.textContent = running ? (MODEL_LABEL[model || modelSelect.value] || "") : "Off";
+
+function setStatus(msg, kind) {
+  statusEl.textContent = msg;
+  statusEl.title = msg;
+  statusEl.className = kind || "";
 }
+
+function updateDockState() {
+  const b = activeBoard();
+  const running = Boolean(b && b._controller);
+  dockTranslate.textContent = running ? "Stop" : "Translate";
+  dockTranslate.classList.toggle('stopping', running);
+  dockTranslate.disabled = serverBusy && !running;
+}
+
+function updateModelUI(s) {
+  const model = (s && (s.loadingModel || s.model || s.lastModel)) || currentModel;
+  currentModel = model;
+  modelButtons.forEach(btn => btn.classList.toggle('active', btn.dataset.model === model));
+
+  const label = MODEL_LABEL[model] || model || "";
+  const backend = (s && s.backend && s.backend !== 'unknown') ? s.backend.toUpperCase() : "";
+  if (s && s.loading) {
+    backendPill.className = "backend-pill loading";
+    backendText.textContent = `Loading ${label}…`;
+    modelBadge.textContent = `${label}…`;
+    powerBtn.textContent = "Stop";
+  } else if (s && s.running) {
+    backendPill.className = "backend-pill on";
+    backendText.textContent = backend ? `${label} · ${backend}` : `${label} Ready`;
+    modelBadge.textContent = label;
+    powerBtn.textContent = "Stop";
+  } else {
+    backendPill.className = "backend-pill off";
+    backendText.textContent = "Off";
+    modelBadge.textContent = "Off";
+    powerBtn.textContent = "Start";
+  }
+}
+
+function setControlsDisabled(disabled) {
+  serverBusy = disabled;
+  [...modelButtons, powerBtn, restartBtn].forEach(el => { el.disabled = disabled; });
+  BOARDS.forEach(b => {
+    const btn = q(b, '.translateBtn');
+    if (!b._controller) btn.disabled = disabled;
+  });
+  updateDockState();
+}
+
 function setActiveBoard(id, persist = true) {
   const board = document.getElementById(id) || document.getElementById('ja-en');
   BOARDS.forEach(b => b.classList.toggle('active', b === board));
@@ -487,20 +780,20 @@ function setActiveBoard(id, persist = true) {
     if (saved > 0) applySrcHeight(board, saved, false);
     requestAnimationFrame(() => board._updateHighlight && board._updateHighlight(q(board, '.source')));
   }
+  updateDockState();
 }
 document.querySelectorAll('.dir-tab').forEach(tab => {
   tab.addEventListener('click', () => setActiveBoard(tab.dataset.board));
 });
 
-function setStatus(msg, kind) {
-  status.textContent = msg;
-  status.className = kind || "";
-}
-
-// ---- model manager controls -------------------------------------------------
+// ---- model manager API ------------------------------------------------------
 async function apiGet(path) {
   const r = await fetch(BASE + path);
-  if (!r.ok) throw new Error("HTTP " + r.status);
+  if (!r.ok) {
+    const err = new Error("HTTP " + r.status);
+    err.status = r.status;
+    throw err;
+  }
   return r.json();
 }
 async function apiPost(path, body) {
@@ -510,210 +803,370 @@ async function apiPost(path, body) {
     body: JSON.stringify(body || {})
   });
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error((data && data.error && data.error.message) ? data.error.message : ("HTTP " + r.status));
+  if (!r.ok) {
+    const err = new Error((data && data.error && data.error.message) ? data.error.message : ("HTTP " + r.status));
+    err.status = r.status;
+    throw err;
+  }
   return data;
-}
-function setModelControlsEnabled(on) {
-  [modelSelect, powerBtn, restartBtn].forEach(el => { el.disabled = !on; });
 }
 function abortAll() {
   BOARDS.forEach(board => {
     if (board._controller) {
-      board._controller.abort();
+      const c = board._controller;
       board._controller = null;
-      q(board, '.translateBtn').textContent = "Translate";
+      c.abort();
+      clearInterval(board._timer);
+      const btn = q(board, '.translateBtn');
+      btn.textContent = "Translate";
+      btn.classList.remove('stopping');
+      const tab = tabFor(board);
+      if (tab) tab.classList.remove('translating');
     }
   });
+  updateDockState();
 }
-async function refreshModelStatus() {
+
+async function refreshModelStatus(quiet = false) {
+  clearTimeout(pollTimer);
   try {
     const s = await apiGet("/api/status");
-    if (s.model) modelSelect.value = s.model; else if (s.lastModel) modelSelect.value = s.lastModel;
-    powerBtn.textContent = s.running ? "Stop" : "Start";
-    updateModelBadge(s.model || s.lastModel, s.running);
+    updateModelUI(s);
+    if (s.loading) {
+      setControlsDisabled(true);
+      if (!quiet) setStatus(`Loading PLaMo 3 Translate ${MODEL_LABEL[s.loadingModel] || ""}…`, "busy");
+      pollTimer = setTimeout(() => refreshModelStatus(true), 1200);
+    } else {
+      setControlsDisabled(false);
+      if (!s.running && !quiet) {
+        setStatus("Model server is stopped. Click Start or translate to auto-wake.", "warn");
+      } else if (s.running && s.backend === "vulkan" && s.model === "8b" && !quiet) {
+        setStatus("8B ready (Vulkan backend — CUDA build in ./llama-cuda/ will be much faster).", "warn");
+      }
+    }
     return s;
-  } catch (_) {
-    setModelControlsEnabled(false);
-    setStatus("Model controls unavailable: this page was not served by the manager. Start it with start-plamo.ps1, then reload this page.", "err");
+  } catch (e) {
+    setControlsDisabled(true);
+    if (e.status === 404 && BASE) {
+      setStatus("Session expired or unauthorized — reopen your ?token= link to refresh access.", "err");
+    } else {
+      setStatus("Manager unreachable. Start it with start-plamo.bat, then reload.", "err");
+    }
     return null;
   }
 }
+
 async function switchModel(m) {
+  if (serverBusy) return;
   abortAll();
-  setModelControlsEnabled(false);
-  setStatus("Switching to PLaMo 3 Translate " + MODEL_LABEL[m] + "… (unload + load can take ~30 s)", "busy");
+  menuPanel.classList.remove("open");
+  setControlsDisabled(true);
+  const t0 = performance.now();
+  const label = MODEL_LABEL[m] || m;
+  updateModelUI({ loading: true, loadingModel: m, running: false });
+  const tick = setInterval(() => {
+    const sec = ((performance.now() - t0) / 1000).toFixed(0);
+    setStatus(`Switching to ${label}… (${sec}s)`, "busy");
+  }, 500);
+  setStatus(`Switching to ${label}…`, "busy");
   try {
     const s = await apiPost("/api/switch", { model: m });
-    powerBtn.textContent = s.running ? "Stop" : "Start";
-    if (s.model) modelSelect.value = s.model;
-    updateModelBadge(s.model || m, s.running);
-    setStatus("PLaMo 3 Translate " + MODEL_LABEL[m] + " is ready.", "ok");
+    clearInterval(tick);
+    updateModelUI(s);
+    const sec = ((performance.now() - t0) / 1000).toFixed(1);
+    setStatus(`PLaMo 3 Translate ${label} ready (${sec}s).`, "ok");
   } catch (e) {
+    clearInterval(tick);
     setStatus("Could not switch model: " + e.message, "err");
-    refreshModelStatus();
+    await refreshModelStatus(true);
   } finally {
-    setModelControlsEnabled(true);
+    clearInterval(tick);
+    setControlsDisabled(false);
   }
 }
+
 async function togglePower() {
-  const s = await refreshModelStatus();
+  if (serverBusy) return;
+  const s = await refreshModelStatus(true);
   if (!s) return;
-  setModelControlsEnabled(false);
+  menuPanel.classList.remove("open");
+  setControlsDisabled(true);
   try {
     if (s.running) {
       abortAll();
-      await apiPost("/api/stop", {});
-      powerBtn.textContent = "Start";
-      updateModelBadge(modelSelect.value, false);
-      setStatus("Model server stopped (model unloaded). Click Start to load it again.", "busy");
+      const ns = await apiPost("/api/stop", {});
+      updateModelUI(ns);
+      setStatus("Model unloaded. Click Start or translate to wake it again.", "busy");
     } else {
-      await switchModel(modelSelect.value);
+      setControlsDisabled(false);
+      await switchModel(currentModel);
       return;
     }
   } catch (e) {
     setStatus("Error: " + e.message, "err");
   } finally {
-    setModelControlsEnabled(true);
+    setControlsDisabled(false);
   }
 }
+
 async function restartModel() {
+  if (serverBusy) return;
   abortAll();
-  setModelControlsEnabled(false);
-  setStatus("Restarting the model server…", "busy");
+  menuPanel.classList.remove("open");
+  setControlsDisabled(true);
+  setStatus("Restarting model server…", "busy");
   try {
     const s = await apiPost("/api/restart", {});
-    powerBtn.textContent = s.running ? "Stop" : "Start";
-    updateModelBadge(s.model || modelSelect.value, s.running);
+    updateModelUI(s);
     setStatus("Model server restarted.", "ok");
   } catch (e) {
     setStatus("Could not restart: " + e.message, "err");
-    refreshModelStatus();
+    await refreshModelStatus(true);
   } finally {
-    setModelControlsEnabled(true);
+    setControlsDisabled(false);
   }
 }
-modelSelect.addEventListener("change", () => switchModel(modelSelect.value));
+
+modelButtons.forEach(btn => btn.addEventListener("click", () => switchModel(btn.dataset.model)));
 powerBtn.addEventListener("click", togglePower);
 restartBtn.addEventListener("click", restartModel);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") refreshModelStatus(true);
+});
 
-// ---- translation, one independent panel per direction ----------------------
+// ---- translation ------------------------------------------------------------
 function buildPrompt(src, tgt) {
   return "<|plamo:tag|>dataset<|plamo:msg|>translation"
     + "<|plamo:tag|>input<|plamo:msg|>" + src
     + "<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>" + tgt + "<|plamo:msg|>";
 }
-function updateCounts(board) {
-  q(board, '.srcCount').textContent = q(board, '.source').value.length;
-  q(board, '.dstCount').textContent = q(board, '.output').value.length;
-  if (board._updateHighlight) board._updateHighlight(q(board, '.source'));
+
+function scheduleMirrorUpdate(board, activeEl, streaming = false) {
+  if (!streaming) {
+    if (board._updateHighlight) board._updateHighlight(activeEl, false);
+    return;
+  }
+  if (board._rafId) return;
+  board._rafId = requestAnimationFrame(() => {
+    board._rafId = 0;
+    if (board._updateHighlight) board._updateHighlight(activeEl, true);
+  });
 }
 
-async function translateBoard(board, autoTrigger = false) {
+function updateCounts(board, streaming = false) {
+  const src = q(board, '.source'), out = q(board, '.output');
+  q(board, '.srcCount').textContent = src.value.length;
+  q(board, '.dstCount').textContent = out.value.length;
+  if (!streaming) {
+    try { localStorage.setItem('plamo-draft-' + board.id, src.value); } catch (_) {}
+  }
+  scheduleMirrorUpdate(board, streaming ? out : src, streaming);
+}
+
+async function translateBoard(board, opts = {}) {
+  const { autoTrigger = false, replace = false } = opts;
   const source = q(board, '.source'), output = q(board, '.output');
   const button = q(board, '.translateBtn');
-  if (board._controller) { board._controller.abort(); board._controller = null; return; }
+  const label = board.dataset.label || board.id;
+
+  if (board._controller) {
+    const prev = board._controller;
+    board._controller = null;
+    clearInterval(board._timer);
+    prev.abort();
+    if (!replace) {
+      button.textContent = "Translate";
+      button.classList.remove('stopping');
+      const tab = tabFor(board);
+      if (tab) tab.classList.remove('translating');
+      setStatus("Stopped. Partial translation kept.", "busy");
+      updateDockState();
+      return;
+    }
+  }
 
   const src = source.value.trim();
   if (!src) { setStatus("Enter some text first.", "err"); source.focus(); return; }
   if (src.includes(RESERVED)) {
-    setStatus("The source text contains reserved “<|plamo:…|>” tokens, which the model refuses to process. Remove them and try again.", "err");
+    setStatus("Source text contains reserved “<|plamo:…|>” tokens, which the model refuses.", "err");
     return;
   }
 
   if (isMobile() && !autoTrigger && document.activeElement === source) source.blur();
-  board._controller = new AbortController();
+  const controller = new AbortController();
+  board._controller = controller;
   board._auto = autoTrigger;
   const tab = tabFor(board);
   if (tab) tab.classList.add('translating');
   button.textContent = "Stop";
-  setStatus("Translating " + board.id + "…", "busy");
-  output.value = "";
-  updateCounts(board);
+  button.classList.add('stopping');
+  updateDockState();
 
-  try {
-    const res = await fetch(BASE + "/v1/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Accept": "text/event-stream" },
-      signal: board._controller.signal,
-      body: JSON.stringify({
+  const startedAt = performance.now();
+  let tokenChunks = 0;
+  let truncated = false;
+  let finalTimings = null;
+
+  const updateElapsed = () => {
+    if (board._controller !== controller) return;
+    const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
+    const prefix = autoTrigger ? `Back-translating ${label}` : `Translating ${label}`;
+    setStatus(`${prefix}… ${sec}s`, "busy");
+  };
+  updateElapsed();
+  board._timer = setInterval(updateElapsed, 200);
+
+  output.value = "";
+  updateCounts(board, false);
+
+  const useChatForm = (board.dataset.target === "ja" && jaForm.value !== "auto");
+  const endpoint = useChatForm ? "/v1/chat/completions" : "/v1/completions";
+  const maxTokens = Math.min(8192, Math.max(512, src.length * 2));
+  const reqBody = useChatForm
+    ? {
+        model: MODEL,
+        messages: [{ role: "user", content: src }],
+        chat_template_kwargs: { target_lang: "ja", form: jaForm.value },
+        temperature: 0,
+        max_tokens: maxTokens,
+        stop: ["<|plamo:tag|>", "<|plamo:bos|>"],
+        stream: true
+      }
+    : {
         model: MODEL,
         prompt: buildPrompt(src, board.dataset.target),
         temperature: 0,
-        max_tokens: Math.min(8192, Math.max(512, src.length * 2)),
+        max_tokens: maxTokens,
         stop: ["<|plamo:tag|>", "<|plamo:bos|>"],
         stream: true
-      })
+      };
+
+  try {
+    const res = await fetch(BASE + endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "text/event-stream" },
+      signal: controller.signal,
+      body: JSON.stringify(reqBody)
     });
     if (!res.ok) {
       let msg = "HTTP " + res.status;
-      try {
-        const data = await res.json();
-        if (data && data.error && data.error.message) msg = data.error.message;
-      } catch (_) { /* keep HTTP status */ }
+      if (res.status === 404 && BASE) {
+        msg = "Session expired — reopen your ?token= link to re-authenticate.";
+      } else {
+        try {
+          const data = await res.json();
+          if (data && data.error && data.error.message) msg = data.error.message;
+        } catch (_) {}
+      }
       throw new Error(msg);
     }
-    // SSE: "data: {…}\n\n" per token, finished by "data: [DONE]"
+
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+    const consumeEvents = (flush = false) => {
       let idx;
       while ((idx = buffer.indexOf("\n\n")) !== -1) {
         const rawEvent = buffer.slice(0, idx);
         buffer = buffer.slice(idx + 2);
-        for (const line of rawEvent.split("\n")) {
-          if (!line.startsWith("data:")) continue;
-          const payload = line.slice(5).trim();
-          if (payload === "[DONE]") continue;
-          try {
-            const chunk = JSON.parse(payload);
-            const t = chunk && chunk.choices && chunk.choices[0] && chunk.choices[0].text;
-            if (t) { output.value += t; updateCounts(board); }
-          } catch (_) { /* ignore unparseable keep-alive lines */ }
-        }
+        processEvent(rawEvent);
       }
+      if (flush && buffer.trim()) {
+        processEvent(buffer);
+        buffer = "";
+      }
+    };
+    const processEvent = (rawEvent) => {
+      for (const line of rawEvent.split("\n")) {
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (payload === "[DONE]") continue;
+        try {
+          const chunk = JSON.parse(payload);
+          if (chunk && chunk.timings) finalTimings = chunk.timings;
+          const choice = chunk && chunk.choices && chunk.choices[0];
+          if (!choice) continue;
+          if (choice.finish_reason === "length") truncated = true;
+          const t = useChatForm
+            ? (choice.delta && choice.delta.content)
+            : choice.text;
+          if (t) {
+            output.value += t;
+            tokenChunks++;
+            updateCounts(board, true);
+          }
+        } catch (_) {}
+      }
+    };
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        buffer += decoder.decode().replace(/\r\n/g, "\n");
+        consumeEvents(true);
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      consumeEvents(false);
     }
+
+    if (board._controller !== controller) return;
+
     if (isMobile() && !board.classList.contains('active') && output.value.trim()) {
       const doneTab = tabFor(board);
       if (doneTab) doneTab.classList.add('has-update');
     }
-    // Round-trip verification: feed this result into the other panel once.
-    if (autoReverse.checked && !board._auto) {
+
+    const elapsedSec = (performance.now() - startedAt) / 1000;
+    const tps = finalTimings && finalTimings.predicted_per_second
+      ? `${finalTimings.predicted_per_second.toFixed(1)} tok/s`
+      : (tokenChunks > 0 && elapsedSec > 0 ? `~${(tokenChunks / elapsedSec).toFixed(1)} tok/s` : "");
+    const metrics = `${elapsedSec.toFixed(1)}s${tps ? " · " + tps : ""}`;
+
+    // Round-trip verification if explicitly enabled.
+    if (autoReverse.checked && !autoTrigger) {
       const other = BOARDS.find(b => b !== board);
       const result = output.value.trim();
       if (other && result && !other._controller) {
         q(other, '.source').value = result;
-        updateCounts(other);
-        setStatus("Back-translating " + other.id + "…", "busy");
-        translateBoard(other, true);   // loop guard: autoTrigger stops the chain here
+        updateCounts(other, false);
+        translateBoard(other, { autoTrigger: true, replace: true });
         return;
       }
     }
-    setStatus(board._auto ? "Round trip complete (" + board.id + ")." : board.id + " done.", "ok");
-    board._auto = false;
+
+    if (truncated) {
+      setStatus(`${label} truncated at max_tokens (${metrics}) — split longer text.`, "warn");
+    } else {
+      setStatus(autoTrigger ? `Round trip done (${label} · ${metrics}).` : `${label} done (${metrics}).`, "ok");
+    }
   } catch (e) {
+    if (board._controller !== controller) return;
     if (e.name === "AbortError") {
       setStatus("Stopped. Partial translation kept.", "busy");
     } else {
       const msg = (e instanceof TypeError)
-        ? "Could not reach the model server. If it was stopped, click Start in the toolbar."
+        ? "Could not reach the manager. Start it with start-plamo.bat or click Start."
         : e.message;
       setStatus("Error: " + msg, "err");
     }
   } finally {
-    board._controller = null;
-    board._auto = false;
-    if (tab) tab.classList.remove('translating');
-    button.textContent = "Translate";
-    updateCounts(board);
+    if (board._controller === controller) {
+      clearInterval(board._timer);
+      board._controller = null;
+      board._auto = false;
+      if (tab) tab.classList.remove('translating');
+      button.textContent = "Translate";
+      button.classList.remove('stopping');
+      updateCounts(board, false);
+      updateDockState();
+    }
   }
 }
 
 async function copyTranslation(board) {
-  const text = q(board, '.output').value;
+  const output = q(board, '.output');
+  const text = output.value;
   const button = q(board, '.copyBtn');
   if (!text) { setStatus("Nothing to copy yet.", "err"); return; }
   let copied = false;
@@ -721,34 +1174,71 @@ async function copyTranslation(board) {
     await navigator.clipboard.writeText(text);
     copied = true;
   } catch (_) {
-    const output = q(board, '.output');
-    output.focus();
-    output.select();
-    copied = document.execCommand("copy");
-    output.setSelectionRange(0, 0);
+    try {
+      output.focus({ preventScroll: true });
+      output.setSelectionRange(0, text.length);
+      copied = document.execCommand("copy");
+      output.setSelectionRange(0, 0);
+    } catch (_) { copied = false; }
   }
-  button.textContent = copied ? "Copied!" : "Copy failed";
-  clearTimeout(button._copyTimer);
-  button._copyTimer = setTimeout(() => { button.textContent = "⧉"; }, 1500);
-  if (copied) setStatus("Translation copied to the clipboard.", "ok");
+  const flash = (btn) => {
+    btn.textContent = copied ? "✓" : "!";
+    clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(() => { btn.textContent = "⧉"; }, 1200);
+  };
+  flash(button);
+  if (isMobile()) flash(dockCopy);
+  setStatus(copied ? "Copied to clipboard." : "Copy failed — select and copy manually.", copied ? "ok" : "err");
+}
+
+function sendToOtherPanel(board) {
+  const text = q(board, '.output').value.trim();
+  if (!text) { setStatus("Nothing to send yet.", "err"); return; }
+  const other = BOARDS.find(b => b !== board);
+  if (!other) return;
+  q(other, '.source').value = text;
+  updateCounts(other, false);
+  if (isMobile()) setActiveBoard(other.id);
+  translateBoard(other, { replace: true });
 }
 
 function clearBoard(board) {
-  const source = q(board, '.source');
-  if (board._controller) board._controller.abort();
+  const source = q(board, '.source'), output = q(board, '.output');
+  if (board._controller) {
+    const prev = board._controller;
+    board._controller = null;
+    clearInterval(board._timer);
+    prev.abort();
+    const btn = q(board, '.translateBtn');
+    btn.textContent = "Translate";
+    btn.classList.remove('stopping');
+    const tab = tabFor(board);
+    if (tab) tab.classList.remove('translating');
+  }
+  if (source.value || output.value) {
+    board._undoSnapshot = { src: source.value, out: output.value };
+    q(board, '.undoBtn').classList.add('visible');
+  }
   source.value = "";
-  q(board, '.output').value = "";
-  updateCounts(board);
-  setStatus("", "");
+  output.value = "";
+  updateCounts(board, false);
+  updateDockState();
+  setStatus("Cleared (click ↩ to undo).", "busy");
   source.focus();
 }
 
-// ----- paragraph-aware scroll syncing ---------------------------------------
+function undoClear(board) {
+  if (!board._undoSnapshot) return;
+  q(board, '.source').value = board._undoSnapshot.src;
+  q(board, '.output').value = board._undoSnapshot.out;
+  board._undoSnapshot = null;
+  q(board, '.undoBtn').classList.remove('visible');
+  updateCounts(board, false);
+  setStatus("Restored.", "ok");
+}
+
+// ----- paragraph-aware scroll syncing & highlight ----------------------------
 function paraRanges(text) {
-  // A paragraph break is a blank line when present, otherwise a single newline.
-  // Record the ACTUAL separator at each boundary: assuming every separator is
-  // '\n\n' (2 chars) shifts every later line when the text uses single newlines
-  // or blank lines containing spaces/tabs, which misaligns the highlight.
   const sep = /\n[ \t]*\n|\n/g;
   const ranges = [], seps = [];
   let pos = 0, m;
@@ -758,12 +1248,10 @@ function paraRanges(text) {
     pos = sep.lastIndex;
   }
   ranges.push([pos, text.length]);
-  ranges.seps = seps;   // parallel to the gaps between ranges
+  ranges.seps = seps;
   return ranges;
 }
 function paraIndexAt(el, ranges) {
-  // Use the mirrored text's real line boxes: a character-count estimate picks
-  // the wrong paragraph whenever the two languages wrap into different lines.
   const mirror = el.parentElement.querySelector('.mirror');
   const nodes = mirror.querySelectorAll('[data-para]');
   if (!nodes.length) return 0;
@@ -778,10 +1266,7 @@ function paraIndexAt(el, ranges) {
   });
   return Math.min(best, Math.max(0, ranges.length - 1));
 }
-// ----- active-paragraph highlight -------------------------------------------
 function syncMirrorScroll(el) {
-  // Map the textarea's scroll position onto the mirror. A proportional mapping
-  // avoids a residual offset when the two scroll ranges differ by a few pixels.
   const mirror = el.parentElement.querySelector('.mirror');
   const taMax = Math.max(0, el.scrollHeight - el.clientHeight);
   const mirMax = Math.max(0, mirror.scrollHeight - mirror.clientHeight);
@@ -791,54 +1276,60 @@ function paintMirror(el, highlightIndex) {
   const mirror = el.parentElement.querySelector('.mirror');
   const ranges = paraRanges(el.value);
   if (el.clientWidth === 0) return;
-  // Match the textarea's usable width so wrapping (and therefore the highlight) lines up.
   mirror.style.width = el.clientWidth + 'px';
   mirror.textContent = '';
+  const frag = document.createDocumentFragment();
   ranges.forEach((r, i) => {
     let part = el.value.slice(r[0], r[1]);
-    if (i < ranges.length - 1) part += ranges.seps[i];  // rebuild with the real separator
-    // Every paragraph is a positioned node so scroll sync can use real line boxes
-    // instead of guessing from character counts (which fails for unequal line lengths).
+    if (i < ranges.length - 1) part += ranges.seps[i];
     const node = document.createElement(i === highlightIndex ? 'mark' : 'span');
     node.dataset.para = i;
     node.textContent = part;
-    mirror.appendChild(node);
+    frag.appendChild(node);
   });
+  mirror.appendChild(frag);
   syncMirrorScroll(el);
 }
 function paraAtCaret(el) {
   const pos = el.selectionStart ?? el.value.length;
   const ranges = paraRanges(el.value);
-  // A caret inside a separator belongs to the following paragraph, not the last one.
   let idx = ranges.findIndex(r => pos <= r[1]);
   if (idx < 0) idx = ranges.length - 1;
   return Math.max(0, idx);
 }
 function attachHighlight(board) {
   const src = q(board, '.source'), out = q(board, '.output');
-  const update = (active) => {
-    if (!highlightSync.checked) {
+  const update = (active, streaming = false) => {
+    const needMirror = highlightSync.checked || syncScroll.checked;
+    if (!needMirror) {
       [src, out].forEach(el => { el.parentElement.querySelector('.mirror').textContent = ''; });
       return;
     }
     const a = paraRanges(src.value), b = paraRanges(out.value);
     const fromSrc = active === src;
     const idx = paraAtCaret(fromSrc ? src : out);
-    const srcIdx = fromSrc ? idx : Math.min(idx, Math.max(0, a.length - 1));
-    const outIdx = fromSrc ? Math.min(idx, Math.max(0, b.length - 1)) : idx;
-    paintMirror(src, src.value ? srcIdx : -1);
-    paintMirror(out, out.value ? outIdx : -1);
-    // Clicking/caret-moving in one field brings the matching paragraph into view in the other.
-    if (board._syncCaret && out.value && src.value) board._syncCaret(active);
+    const srcIdx = highlightSync.checked && src.value ? (fromSrc ? idx : Math.min(idx, Math.max(0, a.length - 1))) : -1;
+    const outIdx = highlightSync.checked && out.value ? (fromSrc ? Math.min(idx, Math.max(0, b.length - 1)) : idx) : -1;
+    if (!streaming) paintMirror(src, srcIdx);
+    paintMirror(out, outIdx);
+    if (!streaming && !board._controller && board._syncCaret && out.value && src.value) {
+      board._syncCaret(active);
+    }
   };
   [src, out].forEach(el => {
-    ['focus', 'click', 'keyup', 'input', 'select'].forEach(ev => el.addEventListener(ev, () => update(el)));
+    ['focus', 'click', 'keyup', 'input', 'select'].forEach(ev => {
+      el.addEventListener(ev, () => {
+        // Avoid unexpected scroll jumps when tapping readonly output on touch devices.
+        if (el === out && ev === 'focus' && isMobile()) return;
+        update(el, false);
+      });
+    });
     el.addEventListener('scroll', () => syncMirrorScroll(el));
   });
   board._updateHighlight = update;
-  update(src);
+  update(src, false);
 }
-highlightSync.addEventListener('change', () => BOARDS.forEach(b => b._updateHighlight(b.querySelector('.source'))));
+
 let lastMobile = isMobile();
 window.addEventListener('resize', () => {
   const mobile = isMobile();
@@ -853,18 +1344,16 @@ window.addEventListener('resize', () => {
       try { saved = Number(localStorage.getItem(srcHeightKey(b))); } catch (_) {}
       if (saved > 0 && (!mobile || b.classList.contains('active'))) applySrcHeight(b, saved, false);
     } else if (srcIo.style.height) {
-      applySrcHeight(b, parseFloat(srcIo.style.height));
+      // Never overwrite persisted portrait height on keyboard/orientation resize!
+      applySrcHeight(b, parseFloat(srcIo.style.height), false);
     }
-    b._updateHighlight(b.querySelector('.source'));
+    if (b._updateHighlight) b._updateHighlight(q(b, '.source'), false);
   });
 });
 
-// Middle-click autoscroll keeps firing scroll events while the button is held. Syncing those
-// would drag the paired field along and make the two fields fight over scrollTop, so suppress it.
 let autoscrolling = false;
 window.addEventListener('mousedown', (e) => {
-  if (e.button === 1) autoscrolling = true;   // middle button pressed: autoscroll begins
-  else autoscrolling = false;                 // any other click stops Chrome's autoscroll
+  autoscrolling = (e.button === 1);
 });
 window.addEventListener('keydown', () => { autoscrolling = false; });
 
@@ -874,10 +1363,10 @@ function scrollToPara(el, idx) {
   const node = nodes[Math.min(idx, nodes.length - 1)];
   if (!node) return;
   const scale = el.scrollHeight / Math.max(1, mirror.scrollHeight);
-  const top = Math.max(0, node.offsetTop * scale - 8);  // a little breathing room
+  const top = Math.max(0, node.offsetTop * scale - 8);
   const max = Math.max(0, el.scrollHeight - el.clientHeight);
   if (Math.abs(el.scrollTop - Math.min(top, max)) < 2) return;
-  el._syncSetAt = performance.now();                    // suppress the echo scroll event
+  el._syncSetAt = performance.now();
   el.scrollTop = Math.min(top, max);
 }
 function attachScrollSync(board) {
@@ -888,38 +1377,39 @@ function attachScrollSync(board) {
   };
   const sync = (from, to) => {
     const now = performance.now();
-    if (!syncScroll.checked || autoscrolling) return;
-    if (now - (from._syncSetAt || 0) < 150) return;    // echo from a scroll we just wrote
+    if (!syncScroll.checked || autoscrolling || board._controller) return;
+    if (now - (from._syncSetAt || 0) < 250) return;
     if (paraRanges(from.value).length < 2 || paraRanges(to.value).length < 2) return;
     follow(from, to, paraIndexAt(from, paraRanges(from.value)));
   };
   src.addEventListener('scroll', () => sync(src, out));
   out.addEventListener('scroll', () => sync(out, src));
-  // Also follow the paragraph the reader clicked / placed the caret in.
   board._syncCaret = (active) => follow(active, active === src ? out : src, paraAtCaret(active));
 }
 
-// ----- draggable divider between Original and Translation --------------------
+// ----- draggable divider -----------------------------------------------------
 const srcHeightKey = (board) => (isMobile() ? 'plamo-src-height-mobile-' : 'plamo-src-height-') + board.id;
 function applySrcHeight(board, height, save = true) {
   const srcIo = q(board, '.io-src');
   const body = q(board, '.board-body');
   const handle = q(board, '.resize-handle');
   if (body.clientHeight < 120) return;
-  const minSrc = isMobile() ? 100 : 70, minOut = isMobile() ? 100 : 90;
+  const minSrc = isMobile() ? 100 : 90, minOut = isMobile() ? 100 : 90;
   const max = Math.max(minSrc, body.clientHeight - minOut - handle.offsetHeight - 16);
   const h = Math.max(minSrc, Math.min(max, height));
   srcIo.style.flex = '0 0 auto';
   srcIo.style.height = h + 'px';
-  // Fill the resized box instead of keeping the stylesheet's fixed 3-line height.
-  [q(board, '.source'), q(board, '.io-src .mirror')].forEach(el => {
-    el.style.height = '100%';
-    el.style.minHeight = '0';
-  });
-  if (board._updateHighlight) board._updateHighlight(q(board, '.source'));
+  if (board._updateHighlight) board._updateHighlight(q(board, '.source'), false);
   if (save) {
     try { localStorage.setItem(srcHeightKey(board), String(h)); } catch (_) {}
   }
+}
+function resetSrcHeight(board) {
+  const srcIo = q(board, '.io-src');
+  srcIo.style.flex = '';
+  srcIo.style.height = '';
+  try { localStorage.removeItem(srcHeightKey(board)); } catch (_) {}
+  if (board._updateHighlight) board._updateHighlight(q(board, '.source'), false);
 }
 function attachResizer(board) {
   const handle = q(board, '.resize-handle');
@@ -944,6 +1434,7 @@ function attachResizer(board) {
   };
   handle.addEventListener('pointerup', finish);
   handle.addEventListener('pointercancel', finish);
+  handle.addEventListener('dblclick', () => resetSrcHeight(board));
   handle.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
     e.preventDefault();
@@ -961,61 +1452,113 @@ async function pasteNew(board) {
     try {
       const text = await navigator.clipboard.readText();
       if (!text || !text.trim()) {
-        clearBoard(board);
-        setStatus("Clipboard was empty — both boxes cleared.", "busy");
+        setStatus("Clipboard is empty.", "err");
         return;
       }
       if (text.includes(RESERVED)) {
-        setStatus("The clipboard text contains reserved “<|plamo:…|>” tokens that the model rejects.", "err");
+        setStatus("Clipboard contains reserved “<|plamo:…|>” tokens.", "err");
         return;
       }
-      if (board._controller) { board._controller.abort(); board._controller = null; }
-      source.value = text;                 // replace the previous text entirely
-      updateCounts(board);
-      translateBoard(board);               // and translate it right away
+      source.value = text;
+      q(board, '.undoBtn').classList.remove('visible');
+      updateCounts(board, false);
+      translateBoard(board, { replace: true });
       return;
-    } catch (_) { /* mobile Chrome often denies clipboard.readText: fall through */ }
+    } catch (_) { /* mobile Chrome/Safari often denies clipboard.readText */ }
   }
   if (source.value) {
     source.focus();
-    source.select();
-    setStatus("Text selected — tap Paste to replace, or backspace to clear.", "busy");
+    source.setSelectionRange(0, source.value.length);
+    setStatus("Text selected — long-press to paste over it, or tap ✕ to clear.", "busy");
   } else {
     source.focus();
     setStatus("Tap and hold the box, then choose Paste.", "busy");
   }
 }
 
+// ---- wire up boards & mobile dock ------------------------------------------
 BOARDS.forEach(board => {
   const source = q(board, '.source');
   attachHighlight(board);
   attachScrollSync(board);
   attachResizer(board);
+
+  // Restore saved draft if present.
+  try {
+    const draft = localStorage.getItem('plamo-draft-' + board.id);
+    if (draft) source.value = draft;
+  } catch (_) {}
+
   q(board, '.translateBtn').addEventListener("click", () => translateBoard(board));
   q(board, '.copyBtn').addEventListener("click", () => copyTranslation(board));
+  q(board, '.swapBtn').addEventListener("click", () => sendToOtherPanel(board));
   q(board, '.pasteBtn').addEventListener("click", () => pasteNew(board));
-  source.addEventListener("input", () => updateCounts(board));
-  // Paste inserts the clipboard text and immediately translates this direction.
+  q(board, '.clearBtn').addEventListener("click", () => clearBoard(board));
+  q(board, '.undoBtn').addEventListener("click", () => undoClear(board));
+
+  const shareBtn = q(board, '.shareBtn');
+  if (navigator.share) {
+    shareBtn.classList.add('supported');
+    shareBtn.addEventListener("click", () => {
+      const text = q(board, '.output').value;
+      if (!text) { setStatus("Nothing to share yet.", "err"); return; }
+      navigator.share({ text }).catch(() => {});
+    });
+  }
+
+  source.addEventListener("input", () => {
+    q(board, '.undoBtn').classList.remove('visible');
+    updateCounts(board, false);
+  });
   source.addEventListener("paste", (e) => {
     const text = e.clipboardData && e.clipboardData.getData("text/plain");
-    if (text == null) return;  // non-text clipboard content: let the browser handle it
+    if (text == null) return;
     e.preventDefault();
+    const replacedAll = (source.selectionStart === 0 && source.selectionEnd === source.value.length) || !source.value;
     let inserted = false;
     try { inserted = document.execCommand("insertText", false, text); } catch (_) { inserted = false; }
     if (!inserted) source.setRangeText(text, source.selectionStart, source.selectionEnd, "end");
-    updateCounts(board);
-    if (source.value.trim()) translateBoard(board);
+    q(board, '.undoBtn').classList.remove('visible');
+    updateCounts(board, false);
+    if (source.value.trim() && (replacedAll || text.trim().length > 0)) {
+      translateBoard(board, { replace: true });
+    }
   });
   source.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") translateBoard(board);
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      translateBoard(board, { replace: true });
+    }
   });
-  updateCounts(board);
+  updateCounts(board, false);
 });
 
-let initialTab = 'ja-en';
-try { initialTab = localStorage.getItem('plamo-active-tab') || 'ja-en'; } catch (_) {}
-setActiveBoard(initialTab, false);
-refreshModelStatus();
+dockPaste.addEventListener("click", () => pasteNew(activeBoard()));
+dockTranslate.addEventListener("click", () => translateBoard(activeBoard()));
+dockCopy.addEventListener("click", () => copyTranslation(activeBoard()));
+dockSwap.addEventListener("click", () => sendToOtherPanel(activeBoard()));
+dockClear.addEventListener("click", () => clearBoard(activeBoard()));
+
+// Handle incoming share / URL query (?text=... or ?q=...)
+const incomingParams = new URLSearchParams(location.search);
+const sharedText = (incomingParams.get('text') || incomingParams.get('q') || incomingParams.get('url') || '').trim();
+if (sharedText) {
+  const looksJapanese = /[\u3040-\u30ff\u4e00-\u9fff]/.test(sharedText);
+  const targetId = looksJapanese ? 'ja-en' : 'en-ja';
+  setActiveBoard(targetId, false);
+  const targetBoard = document.getElementById(targetId);
+  q(targetBoard, '.source').value = sharedText;
+  updateCounts(targetBoard, false);
+  try { history.replaceState(null, '', location.pathname); } catch (_) {}
+  refreshModelStatus().then(s => {
+    if (s && (s.running || s.lastModel)) translateBoard(targetBoard, { replace: true });
+  });
+} else {
+  let initialTab = 'ja-en';
+  try { initialTab = localStorage.getItem('plamo-active-tab') || 'ja-en'; } catch (_) {}
+  setActiveBoard(initialTab, false);
+  refreshModelStatus();
+}
 </script>
 </body>
 </html>

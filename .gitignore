@@ -17,3 +17,7 @@ __pycache__/
 venv/
 .DS_Store
 Thumbs.db
+
+# Local CUDA llama.cpp binary drop-in
+llama-cuda/
+.plamo_cache.sqlite*

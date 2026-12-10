@@ -7,7 +7,7 @@ Everything in this repo is stdlib Python + one self-contained HTML file. The onl
 ## Features
 
 - **Two permanent panels**: Japanese → English and English → Japanese at the same time.
-- **Icon controls**: a single 📋 button to the left of each "Original" label pastes clipboard text (replacing the old text) and translates immediately, or clears both boxes if the clipboard is empty. A matching ⧉ button to the left of each "Translation" label copies the result. Auto-reverse verification and paragraph highlight included.
+- **Icon controls**: the 📋 button to the left of each "Original" label pastes clipboard text (replacing the old text) and translates immediately; the ✕ button next to it clears both boxes. A matching ⧉ button to the left of each "Translation" label copies the result. Auto-reverse verification and paragraph highlight included.
 - **Draggable divider** between Original and Translation in each panel — resize the two boxes to suit your reading (pointer drag, arrow keys, saved across reloads).
 - **Sync scroll on by default**: scrolling or clicking a paragraph in one field brings the matching paragraph into view in the other, using real line positions rather than character-count estimates.
 - **Live model switch** between `0.8b`, `2b`, and `8b` without restarting the manager or reconfiguring API clients (alias is always `plamo-3-translate`).
@@ -43,6 +43,8 @@ python manager.py --model 0.8b             # llama-server must be on PATH
 ```
 
 If `llama-server` is not on PATH, pass `--llama-server /path/to/llama-server` or set `PLAMO_LLAMA_SERVER`. See [docs/SETUP.md](docs/SETUP.md).
+
+> **NVIDIA GPU speed tip (Windows):** WinGet's `ggml.llamacpp` package ships Vulkan only (`ggml-vulkan.dll`). For much faster 8B prefill and decode on RTX GPUs, extract an official `llama.cpp` Windows **CUDA 12.4+** release into `./llama-cuda/` (`./llama-cuda/llama-server.exe`, gitignored) — `manager.py` prefers it automatically and shows `CUDA` in the top bar.
 
 ## Models
 
@@ -82,7 +84,7 @@ Translation uses either the raw PFML prompt (`/v1/completions`, what the WebUI u
 
 - Local port 8000 requires no token; keep it bound to loopback (the default).
 - The generated access token lives in `.plamo_access_token`, which is gitignored. Delete it and restart to rotate it. **Never commit it.**
-- Unauthenticated requests to the public listener get a generic `404`, with no hint that a translation service or a token exists. A valid `?token=...` sets a 30-day HttpOnly/Secure cookie; `Authorization: Bearer <token>` works for non-browser clients.
+- Unauthenticated requests to the public listener get a generic `404`, with no hint that a translation service or a token exists. A valid `?token=...` sets a sliding 180-day HttpOnly/Secure cookie; `Authorization: Bearer <token>` works for non-browser clients.
 
 ## Repository layout
 

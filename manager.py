@@ -5,29 +5,35 @@ PLaMo 3 Translate - local model manager.
 Serves the translation WebUI (./webui), reverse-proxies /v1/* to a
 user-supplied llama-server child process, and exposes a control API:
 
-  GET  /api/status    -> {"running": bool, "model": "8b"|"2b"|"0.8b"|null, "pid": int|null, ...}
+  GET  /api/status    -> {"running": bool, "loading": bool, "model": "8b"|"2b"|"0.8b"|null, ...}
   POST /api/switch    {"model": "8b"|"2b"|"0.8b"}  -> stops the current server, loads the new model, waits for health
   POST /api/stop      -> stops the model server
   POST /api/restart   -> restarts the currently loaded model (default: 0.8b)
 
-Everything else: static files from ./webui, /v1/* (and /health, /props, /slots*)
-is proxied to llama-server. Requires only the Python standard library.
+Everything else: static files from ./webui, PWA manifest/icon, /v1/* (and /health,
+/props, /slots*) is proxied to llama-server. Requires only the Python standard library.
 
 Launch (Windows):
   start-plamo.bat [0.8b|2b|8b] [port]      (ports: manager 8000, llama-server 8001 internally)
-  python manager.py --model 0.8b --port 8000 --backend-port 8001
+  python manager.py --model 8b --port 8000 --backend-port 8001
+
+Optional dual-engine mode (keeps a fast 2B instance hot alongside 8B):
+  python manager.py --model 8b --parallel 2 --fast-model 2b --fast-port 8002
+  (Requests with "model": "plamo-3-translate-fast" route to the 2B backend.)
 
 llama-server discovery (first match wins):
-  --llama-server PATH, $env:PLAMO_LLAMA_SERVER, PATH lookup,
-  a winget install under $env:LOCALAPPDATA\\Microsoft\\WinGet\\Packages\\ggml.llamacpp_*
+  --llama-server PATH, $env:PLAMO_LLAMA_SERVER, ./llama-cuda/llama-server.exe,
+  PATH lookup, a winget install under $env:LOCALAPPDATA\\Microsoft\\WinGet\\Packages\\ggml.llamacpp_*
 """
 import argparse
 import atexit
 import hashlib
+import http.client
 import json
 import os
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -35,19 +41,71 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-LLAMA_SERVER = None  # resolved in main(); see find_llama_server()
+LLAMA_SERVER = None        # resolved in main(); see find_llama_server()
+LLAMA_BACKEND = "unknown"  # "cuda" | "vulkan" | "cpu" | "unknown"
 ALIAS = "plamo-3-translate"
-CTX = 32768  # model's training limit (32,768 tokens)
+FAST_ALIAS = "plamo-3-translate-fast"
+CTX = 32768                # model's training limit (32,768 tokens)
+DEFAULT_STOP = ["<|plamo:tag|>", "<|plamo:bos|>"]
 TOKEN_FILE = HERE / ".plamo_access_token"
-GATE_TOKEN = ""          # set in main(); URL token = session cookie derivation key
-GATE_HOST = "0.0.0.0"    # public listener (Tailscale Funnel forwards here)
-GATE_PORT = 0            # 0 = public listener disabled
-GATE_PATH = "/plamo"     # external path prefix configured in Tailscale Funnel
+CACHE_DB_FILE = HERE / ".plamo_cache.sqlite"
+GATE_TOKEN = ""            # set in main(); URL token = session cookie derivation key
+GATE_HOST = "0.0.0.0"      # public listener (Tailscale Funnel forwards here)
+GATE_PORT = 0              # 0 = public listener disabled
+GATE_PATH = "/plamo"       # external path prefix configured in Tailscale Funnel
+
+# Empirically tuned defaults for RTX 4070 12 GB + CUDA 13.5 (976.8 tok/s agg @ 64-way, 7.4 GiB VRAM)
+LLAMA_PARALLEL = 64
+LLAMA_NGL = 99
+LLAMA_FLASH_ATTN = "on"
+LLAMA_KV_TYPE = "q8_0"
+LLAMA_BATCH_SIZE = 2048
+LLAMA_UBATCH_SIZE = 1024
+LLAMA_SPLIT_MODE = "none"
+CACHE_MAX_ENTRIES = 50000
+
+_ICON_SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">'
+    b'<rect width="128" height="128" rx="28" fill="#2f6fdd"/>'
+    b'<text x="64" y="82" text-anchor="middle" font-family="system-ui,sans-serif" '
+    b'font-size="56" font-weight="700" fill="#ffffff">P3</text>'
+    b'</svg>'
+)
+
+
+def build_manifest(base_path: str = "") -> bytes:
+    prefix = base_path.rstrip("/")
+    start_url = (prefix + "/") if prefix else "/"
+    manifest = {
+        "name": "PLaMo 3 Translate",
+        "short_name": "PLaMo 3",
+        "start_url": start_url,
+        "scope": start_url,
+        "display": "standalone",
+        "background_color": "#14171c",
+        "theme_color": "#2f6fdd",
+        "icons": [
+            {
+                "src": f"{prefix}/icon.svg",
+                "sizes": "any",
+                "type": "image/svg+xml",
+                "purpose": "any maskable",
+            }
+        ],
+        "share_target": {
+            "action": start_url,
+            "method": "GET",
+            "params": {"title": "title", "text": "text", "url": "url"},
+        },
+    }
+    return json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+
 
 def load_or_create_token(explicit=None):
     """Persistence: reuse the token across restarts; rotate by deleting TOKEN_FILE."""
@@ -66,24 +124,46 @@ def load_or_create_token(explicit=None):
         pass
     return value
 
-# size -> (folder, file)
+
 _MODELS = {
     "8b":   ("plamo-3-translate-8b-GGUF",   "plamo-3-translate-8b-Q4_K_M.gguf"),
     "2b":   ("plamo-3-translate-2b-GGUF",   "plamo-3-translate-2b-Q4_K_M.gguf"),
     "0.8b": ("plamo-3-translate-0.8b-GGUF", "plamo-3-translate-0.8b-Q4_K_M.gguf"),
 }
-_ALIASES = {"8b": "8b", "8B": "8b", "2b": "2b", "2B": "2b",
-            "0.8b": "0.8b", "0.8B": "0.8b", "08b": "0.8b", "08B": "0.8b"}
+_ALIASES = {
+    "8b": "8b", "8B": "8b",
+    "2b": "2b", "2B": "2b",
+    "0.8b": "0.8b", "0.8B": "0.8b", "08b": "0.8b", "08B": "0.8b",
+}
+
 
 def norm_model(name):
     return _ALIASES.get(str(name).strip()) if name is not None else None
 
 
+def detect_llama_backend(server_path) -> str:
+    if not server_path:
+        return "unknown"
+    parent = Path(server_path).resolve().parent
+    if (parent / "ggml-cuda.dll").is_file() or (parent / "libggml-cuda.so").is_file():
+        return "cuda"
+    if (parent / "ggml-vulkan.dll").is_file() or (parent / "libggml-vulkan.so").is_file():
+        return "vulkan"
+    return "cpu"
+
+
 def find_llama_server(explicit=None):
-    """Locate llama-server.exe without assuming a particular username/source."""
+    """Locate llama-server(.exe), preferring explicit/CUDA builds over WinGet Vulkan."""
     for value in (explicit, os.environ.get("PLAMO_LLAMA_SERVER")):
         if value and Path(value).is_file():
             return Path(value)
+    for local_candidate in (
+        HERE / "llama-cuda" / "llama-server.exe",
+        HERE / "llama-cuda" / "llama-server",
+        HERE / "llama-server.exe",
+    ):
+        if local_candidate.is_file():
+            return local_candidate
     found = shutil.which("llama-server")
     if found:
         return Path(found)
@@ -94,36 +174,204 @@ def find_llama_server(explicit=None):
     return None
 
 
+class TranslationCache:
+    """Thread-safe persistent SQLite (WAL) + hot in-memory LRU cache with in-flight coalescing."""
+
+    def __init__(self, db_path: Path | None = None, max_entries: int = 50000, ram_entries: int = 1024):
+        self.max_entries = max(0, max_entries)
+        self.ram_entries = max(0, min(ram_entries, max_entries))
+        self._lock = threading.Lock()
+        self._ram: OrderedDict[str, tuple[int, str, bytes]] = OrderedDict()
+        self._inflight: dict[str, tuple[threading.Event, list]] = {}
+        self._db: sqlite3.Connection | None = None
+        self._writes = 0
+        if db_path is not None and self.max_entries > 0:
+            try:
+                conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=5.0)
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS cache ("
+                    "k TEXT PRIMARY KEY, status INTEGER NOT NULL, "
+                    "ctype TEXT NOT NULL, body BLOB NOT NULL, ts REAL NOT NULL)"
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_cache_ts ON cache(ts)")
+                conn.commit()
+                self._db = conn
+            except Exception as e:
+                print(f"[manager] warning: SQLite cache disabled ({e})", file=sys.stderr)
+                self._db = None
+
+    def size(self) -> int:
+        with self._lock:
+            if self._db is not None:
+                try:
+                    row = self._db.execute("SELECT COUNT(*) FROM cache").fetchone()
+                    return int(row[0]) if row else 0
+                except Exception:
+                    pass
+            return len(self._ram)
+
+    def clear_ram(self):
+        with self._lock:
+            self._ram.clear()
+
+    def close(self):
+        with self._lock:
+            if self._db is not None:
+                try:
+                    self._db.close()
+                except Exception:
+                    pass
+                self._db = None
+
+    def get_or_wait(self, key: str):
+        if self.max_entries <= 0:
+            return ("bypass", None)
+        with self._lock:
+            if key in self._ram:
+                self._ram.move_to_end(key)
+                return ("hit", self._ram[key])
+            if self._db is not None:
+                try:
+                    row = self._db.execute(
+                        "SELECT status, ctype, body FROM cache WHERE k = ?", (key,)
+                    ).fetchone()
+                    if row is not None:
+                        val = (int(row[0]), str(row[1]), bytes(row[2]))
+                        self._ram[key] = val
+                        self._ram.move_to_end(key)
+                        while len(self._ram) > self.ram_entries:
+                            self._ram.popitem(last=False)
+                        return ("hit", val)
+                except Exception:
+                    pass
+            existing = self._inflight.get(key)
+            if existing is not None:
+                return ("wait", existing)
+            ev = threading.Event()
+            slot = (ev, [])
+            self._inflight[key] = slot
+            return ("owner", slot)
+
+    def finish(self, key: str, result=None):
+        with self._lock:
+            slot = self._inflight.pop(key, None)
+            if result is not None and self.max_entries > 0:
+                status, ctype, body = result
+                if status == 200:
+                    self._ram[key] = result
+                    self._ram.move_to_end(key)
+                    while len(self._ram) > self.ram_entries:
+                        self._ram.popitem(last=False)
+                    if self._db is not None:
+                        try:
+                            now = time.time()
+                            self._db.execute(
+                                "INSERT OR REPLACE INTO cache(k, status, ctype, body, ts) VALUES(?, ?, ?, ?, ?)",
+                                (key, status, ctype, sqlite3.Binary(body), now),
+                            )
+                            self._writes += 1
+                            if self._writes % 200 == 0:
+                                self._db.execute(
+                                    "DELETE FROM cache WHERE k IN ("
+                                    "SELECT k FROM cache ORDER BY ts DESC LIMIT -1 OFFSET ?)",
+                                    (self.max_entries,),
+                                )
+                            self._db.commit()
+                        except Exception:
+                            pass
+            if slot is not None:
+                ev, box = slot
+                if result is not None:
+                    box.append(result)
+                ev.set()
+
+
+CACHE = TranslationCache(None, 0)
+
+
+class _UpstreamPool:
+    """Thread-local HTTP/1.1 keep-alive connections to local llama-server ports."""
+
+    def __init__(self):
+        self._local = threading.local()
+
+    def get(self, port: int, timeout: float = 600.0) -> http.client.HTTPConnection:
+        conns = getattr(self._local, "conns", None)
+        if conns is None:
+            conns = {}
+            self._local.conns = conns
+        conn = conns.get(port)
+        if conn is None:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+            conns[port] = conn
+        return conn
+
+    def drop(self, port: int):
+        conns = getattr(self._local, "conns", None)
+        if not conns:
+            return
+        conn = conns.pop(port, None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+UPSTREAM_POOL = _UpstreamPool()
+
+
 class Manager:
-    def __init__(self, backend_port: int):
+    def __init__(self, backend_port: int, initial_model: str = "0.8b",
+                 parallel: int = 8, ctx: int = CTX, alias: str = ALIAS):
         self.backend_port = backend_port
+        self.parallel = parallel
+        self.ctx = ctx
+        self.alias = alias
         self.lock = threading.Lock()
         self.model = None
         self.proc = None
-        self.last_model = "8b"
+        self.ready = False
+        self.loading = False
+        self.loading_model = None
+        self.last_model = norm_model(initial_model) or "0.8b"
 
-    # ---- state ------------------------------------------------------------
     def is_running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
+    def is_ready(self) -> bool:
+        return self.is_running() and self.ready
+
     def status(self) -> dict:
-        running = self.is_running()
-        return {
+        running = self.is_ready()
+        out = {
             "running": running,
+            "loading": self.loading,
+            "loadingModel": self.loading_model if self.loading else None,
             "model": self.model if running else None,
             "lastModel": self.last_model,
-            "pid": self.proc.pid if running else None,
+            "pid": self.proc.pid if self.is_running() else None,
             "backendPort": self.backend_port,
-            "alias": ALIAS,
+            "alias": self.alias,
+            "backend": LLAMA_BACKEND,
+            "parallel": self.parallel,
+            "kvType": LLAMA_KV_TYPE or "f16",
+            "cacheEntries": CACHE.size(),
         }
+        if FAST_MANAGER is not None and FAST_MANAGER is not self:
+            out["fastModel"] = FAST_MANAGER.model if FAST_MANAGER.is_ready() else None
+            out["fastAlias"] = FAST_ALIAS
+        return out
 
-    # ---- lifecycle ----------------------------------------------------------
     def _stop_locked(self):
         proc, self.proc = self.proc, None
+        self.ready = False
         if proc is None:
             return
         if proc.poll() is None:
-            proc.terminate()            # TerminateProcess on Windows
+            proc.terminate()
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
@@ -138,14 +386,37 @@ class Manager:
         if LLAMA_SERVER is None or not Path(LLAMA_SERVER).is_file():
             raise RuntimeError("llama-server not found: pass --llama-server PATH, set "
                                "PLAMO_LLAMA_SERVER, put it on PATH, or install llama.cpp")
-        self.proc = subprocess.Popen(
-            [str(LLAMA_SERVER), "-m", str(model_path), "-c", str(CTX),
-             "--port", str(self.backend_port), "--alias", ALIAS,
-             "--jinja", "--no-prefill-assistant"],
-            cwd=str(HERE),
-        )
+        cmd = [
+            str(LLAMA_SERVER),
+            "-m", str(model_path),
+            "-c", str(self.ctx),
+            "--port", str(self.backend_port),
+            "--alias", self.alias,
+            "--jinja",
+            "--no-prefill-assistant",
+            "--no-warmup",
+            "--fit", "off",
+            "--kv-unified",
+            "--backend-sampling",
+            "--samplers", "temperature",
+            "--temp", "0",
+            "--cache-ram", "512",
+            "--prio", "2",
+            "-ngl", str(LLAMA_NGL),
+            "-np", str(self.parallel),
+            "-b", str(LLAMA_BATCH_SIZE),
+            "-ub", str(LLAMA_UBATCH_SIZE),
+        ]
+        if LLAMA_FLASH_ATTN:
+            cmd.extend(["-fa", LLAMA_FLASH_ATTN])
+        if LLAMA_KV_TYPE:
+            cmd.extend(["-ctk", LLAMA_KV_TYPE, "-ctv", LLAMA_KV_TYPE])
+        if LLAMA_SPLIT_MODE:
+            cmd.extend(["-sm", LLAMA_SPLIT_MODE])
+        self.proc = subprocess.Popen(cmd, cwd=str(HERE))
         self.model = name
         self.last_model = name
+        self.ready = False
 
     def _wait_health(self, timeout: float = 180.0) -> bool:
         deadline = time.time() + timeout
@@ -158,7 +429,7 @@ class Manager:
                     if r.status == 200:
                         return True
             except Exception:
-                time.sleep(0.5)
+                time.sleep(0.25)
         return False
 
     def _model_path(self, name: str) -> Path:
@@ -170,17 +441,54 @@ class Manager:
         if canon is None:
             raise ValueError(f"unknown model: {name!r} (expected 8b, 2b or 0.8b)")
         with self.lock:
-            # validate first: a failed switch must not unload the currently running model
             if not self._model_path(canon).exists():
                 raise RuntimeError(f"model file not found: {self._model_path(canon)}")
-            if self.is_running() and self.model == canon:
+            if self.is_ready() and self.model == canon:
                 return {"switched": True, "already": True, **self.status()}
-            self._stop_locked()
-            self._spawn_locked(canon)
-            if not self._wait_health():
+            self.loading = True
+            self.loading_model = canon
+            try:
                 self._stop_locked()
-                raise RuntimeError("llama-server did not become healthy in time")
-            return {"switched": True, **self.status()}
+                self._spawn_locked(canon)
+                if not self._wait_health():
+                    self._stop_locked()
+                    raise RuntimeError("llama-server did not become healthy in time")
+                self.ready = True
+                return {"switched": True, **self.status()}
+            finally:
+                self.loading = False
+                self.loading_model = None
+
+    def restart(self) -> dict:
+        with self.lock:
+            cur = self.last_model or "0.8b"
+            if not self._model_path(cur).exists():
+                raise RuntimeError(f"model file not found: {self._model_path(cur)}")
+            self.loading = True
+            self.loading_model = cur
+            try:
+                self._stop_locked()
+                self._spawn_locked(cur)
+                if not self._wait_health():
+                    self._stop_locked()
+                    raise RuntimeError("llama-server did not become healthy in time")
+                self.ready = True
+                return {"switched": True, **self.status()}
+            finally:
+                self.loading = False
+                self.loading_model = None
+
+    def ensure_running(self) -> bool:
+        if self.is_ready():
+            return True
+        if self.loading:
+            with self.lock:
+                return self.is_ready()
+        try:
+            self.start_model(self.last_model or "0.8b")
+            return self.is_ready()
+        except Exception:
+            return False
 
     def stop(self) -> dict:
         with self.lock:
@@ -192,24 +500,82 @@ class Manager:
             self._stop_locked()
 
 
-MANAGER = None  # set in main()
+MANAGER = None       # primary manager (set in main())
+FAST_MANAGER = None  # optional secondary fast manager (e.g. 2b for Chrome bursts)
 BACKEND_PORT = None
+
+
+def _prepare_translation_request(path_only: str, body: bytes):
+    """Inject safe PLaMo defaults when omitted, pick target manager (primary vs fast),
+    and compute a persistent cache key for non-streaming /v1/chat/completions.
+    Returns (patched_body_bytes, target_manager, cache_key_or_None).
+    """
+    target_mgr = MANAGER
+    if not body or path_only not in ("/v1/chat/completions", "/v1/completions"):
+        return body, target_mgr, None
+    try:
+        payload = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return body, target_mgr, None
+    if not isinstance(payload, dict):
+        return body, target_mgr, None
+
+    if FAST_MANAGER is not None and payload.get("model") == FAST_ALIAS:
+        target_mgr = FAST_MANAGER
+
+    changed = False
+    if payload.get("stop") is None:
+        payload["stop"] = list(DEFAULT_STOP)
+        changed = True
+    if payload.get("temperature") is None:
+        payload["temperature"] = 0
+        changed = True
+    if path_only == "/v1/chat/completions" and payload.get("max_tokens") is None and payload.get("max_completion_tokens") is None:
+        msgs = payload.get("messages")
+        total_chars = 0
+        if isinstance(msgs, list):
+            for m in msgs:
+                if isinstance(m, dict) and isinstance(m.get("content"), str):
+                    total_chars += len(m["content"])
+        if total_chars > 0:
+            payload["max_tokens"] = min(4096, max(512, total_chars * 3))
+            changed = True
+
+    cache_key = None
+    active_model = target_mgr.model if target_mgr is not None else None
+    if (
+        path_only == "/v1/chat/completions"
+        and not payload.get("stream")
+        and (payload.get("temperature", 0) == 0)
+        and active_model
+    ):
+        key_obj = {
+            "m": active_model,
+            "messages": payload.get("messages"),
+            "chat_template_kwargs": payload.get("chat_template_kwargs"),
+            "max_tokens": payload.get("max_tokens"),
+            "stop": payload.get("stop"),
+        }
+        cache_key = hashlib.sha256(
+            json.dumps(key_obj, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+
+    if changed:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return body, target_mgr, cache_key
 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "PLaMoManager/1.0"
+    server_version = "PLaMoManager/1.2"
 
     def log_message(self, fmt, *args):
-        pass  # keep the console readable; startup lines only
+        pass
 
     def handle_one_request(self):
         try:
             return super().handle_one_request()
         except ConnectionError:
-            # A dead client would raise the same error on every retry of the
-            # handle() loop -> busy-spin. Mark the connection closed so the
-            # thread exits.
             self.close_connection = True
 
     def send_error(self, code, message=None, explain=None):
@@ -218,7 +584,6 @@ class Handler(BaseHTTPRequestHandler):
         except ConnectionError:
             self.close_connection = True
 
-    # ---------- low-level helpers ------------------------------------------
     def _send_json(self, obj, code=200):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
@@ -229,12 +594,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_bytes(self, body, code, content_type):
+    def _send_bytes(self, body, code, content_type, extra_headers=None):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Access-Control-Allow-Origin", "*")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -250,7 +618,23 @@ class Handler(BaseHTTPRequestHandler):
         except (json.JSONDecodeError, UnicodeDecodeError):
             return None
 
+    def _upstream_request(self, port: int, method: str, path: str, headers: dict, body: bytes | None):
+        """Issue request via thread-local keep-alive HTTPConnection, retrying once on stale socket."""
+        for attempt in (1, 2):
+            conn = UPSTREAM_POOL.get(port, timeout=600.0)
+            try:
+                conn.request(method, path, body=body, headers=headers)
+                return conn, conn.getresponse()
+            except (http.client.RemoteDisconnected, http.client.CannotSendRequest,
+                    http.client.BadStatusLine, ConnectionError, OSError):
+                UPSTREAM_POOL.drop(port)
+                if attempt == 2:
+                    raise
+
     def _proxy(self, method):
+        parsed = urllib.parse.urlsplit(self.path)
+        path_only = parsed.path
+
         body = None
         if method in ("POST", "PUT", "PATCH"):
             try:
@@ -258,59 +642,134 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 length = 0
             body = self.rfile.read(length) if length else None
-        url = f"http://127.0.0.1:{BACKEND_PORT}{self.path}"
-        req = urllib.request.Request(url, data=body, method=method)
+
+        target_mgr = MANAGER
+        cache_key = None
+        cache_state = "bypass"
+        cache_slot = None
+        if method == "POST" and body:
+            body, target_mgr, cache_key = _prepare_translation_request(path_only, body)
+
+        if method == "POST" and path_only.startswith("/v1/") and target_mgr is not None and not target_mgr.is_ready():
+            target_mgr.ensure_running()
+
+        if cache_key:
+            cache_state, cache_slot = CACHE.get_or_wait(cache_key)
+            if cache_state == "hit":
+                status, ctype, cached_body = cache_slot
+                self._send_bytes(cached_body, status, ctype, {"X-PLaMo-Cache": "HIT"})
+                return
+            if cache_state == "wait":
+                ev, box = cache_slot
+                ev.wait(timeout=600)
+                if box:
+                    status, ctype, cached_body = box[0]
+                    self._send_bytes(cached_body, status, ctype, {"X-PLaMo-Cache": "COALESCED"})
+                    return
+                cache_key = None
+                cache_state = "bypass"
+
+        port = target_mgr.backend_port if target_mgr is not None else BACKEND_PORT
+        fwd_headers = {"Host": f"127.0.0.1:{port}", "Connection": "keep-alive"}
         for key, value in self.headers.items():
             low = key.lower()
             if low in ("host", "content-length", "connection", "keep-alive", "transfer-encoding"):
                 continue
-            req.add_header(key, value)
-        req.add_header("Host", f"127.0.0.1:{BACKEND_PORT}")
-        try:
-            resp = urllib.request.urlopen(req, timeout=600)
-            status, src_headers = resp.status, resp.headers
-        except urllib.error.HTTPError as e:
-            resp, status, src_headers = e, e.code, e.headers  # relay upstream errors as-is
-        except Exception as e:
-            self._send_json({"error": {"message": f"model server is not reachable ({e}). "
-                                                "It may be stopped - use the Start button or POST /api/switch."}}, 503)
-            return
+            fwd_headers[key] = value
+        if body is not None:
+            fwd_headers["Content-Length"] = str(len(body))
 
-        content_type = src_headers.get("Content-Type", "application/octet-stream")
-        length = src_headers.get("Content-Length")
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        if length is not None:
-            self.send_header("Content-Length", length)
-            self.end_headers()
-        else:
-            self.send_header("Connection", "close")
-            self.end_headers()
+        resp = None
+        drop_conn = False
         try:
-            while True:
+            try:
+                _conn, resp = self._upstream_request(port, method, self.path, fwd_headers, body)
+                status, src_headers = resp.status, resp.headers
+            except Exception as e:
+                drop_conn = True
+                if cache_state == "owner" and cache_key:
+                    CACHE.finish(cache_key, None)
+                    cache_state = "bypass"
+                self._send_json(
+                    {"error": {"message": f"model server is not reachable ({e}). "
+                                          "It may be stopped or loading - check status or click Start."}},
+                    503,
+                )
+                return
+
+            content_type = src_headers.get("Content-Type", "application/octet-stream")
+            length = src_headers.get("Content-Length")
+
+            if cache_state == "owner" and cache_key and "text/event-stream" not in content_type.lower():
+                raw = resp.read()
+                CACHE.finish(cache_key, (status, content_type, raw))
+                cache_state = "done"
+                self._send_bytes(raw, status, content_type, {"X-PLaMo-Cache": "MISS"})
+                return
+
+            if cache_state == "owner" and cache_key:
+                CACHE.finish(cache_key, None)
+                cache_state = "bypass"
+
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            if length is not None:
+                self.send_header("Content-Length", length)
+                self.end_headers()
                 try:
-                    chunk = resp.read1(65536)  # returns as soon as >=1 byte is available (SSE-safe)
-                except AttributeError:
-                    chunk = resp.read(8192)
+                    while True:
+                        chunk = resp.read1(65536) if hasattr(resp, "read1") else resp.read(8192)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                except ConnectionError:
+                    drop_conn = True
+                    self.close_connection = True
+            else:
+                # Stream SSE over HTTP/1.1 chunked encoding so the client keeps its connection alive.
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                try:
+                    while True:
+                        chunk = resp.read1(65536) if hasattr(resp, "read1") else resp.read(8192)
+                        if not chunk:
+                            break
+                        self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+                        self.wfile.flush()
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except ConnectionError:
+                    drop_conn = True
+                    self.close_connection = True
+        finally:
+            if cache_state == "owner" and cache_key:
+                CACHE.finish(cache_key, None)
+            if drop_conn:
+                UPSTREAM_POOL.drop(port)
+            elif resp is not None and not resp.isclosed():
+                try:
+                    resp.close()
                 except Exception:
-                    break
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                self.wfile.flush()
-        except ConnectionError:
-            pass  # client went away (e.g. closed the page or a stopped SSE stream)
+                    pass
+                UPSTREAM_POOL.drop(port)
 
-    # ---------- routes -------------------------------------------------------
-    _STATIC = {"/": ("webui/index.html", "text/html; charset=utf-8"),
-               "/index.html": ("webui/index.html", "text/html; charset=utf-8")}
+    _STATIC = {
+        "/": ("webui/index.html", "text/html; charset=utf-8"),
+        "/index.html": ("webui/index.html", "text/html; charset=utf-8"),
+    }
     _PROXY_GET_PREFIXES = ("/v1/", "/health", "/props", "/slots", "/models")
     _PROXY_POST_PREFIXES = ("/v1/", "/completion", "/slot_save", "/slot_restore", "/slot_erase")
 
+    def _base_prefix(self) -> str:
+        return ""
+
     def do_GET(self):
-        if self.path in self._STATIC:
-            rel, ctype = self._STATIC[self.path]
+        path_only = urllib.parse.urlsplit(self.path).path
+        if path_only in self._STATIC:
+            rel, ctype = self._STATIC[path_only]
             try:
                 data = (HERE / rel).read_bytes()
             except OSError:
@@ -318,11 +777,17 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send_bytes(data, 200, ctype)
             return
-        if self.path == "/favicon.ico":
+        if path_only == "/manifest.webmanifest":
+            self._send_bytes(build_manifest(self._base_prefix()), 200, "application/manifest+json; charset=utf-8")
+            return
+        if path_only == "/icon.svg":
+            self._send_bytes(_ICON_SVG, 200, "image/svg+xml")
+            return
+        if path_only == "/favicon.ico":
             self.send_response(204); self.send_header("Content-Length", "0"); self.end_headers(); return
-        if self.path == "/api/status":
+        if path_only == "/api/status":
             self._send_json(MANAGER.status()); return
-        if any(self.path.startswith(p) for p in self._PROXY_GET_PREFIXES):
+        if any(path_only.startswith(p) for p in self._PROXY_GET_PREFIXES):
             self._proxy("GET"); return
         self._send_json({"error": {"message": "not found"}}, 404)
 
@@ -336,12 +801,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept")
+        self.send_header("Access-Control-Max-Age", "86400")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_POST(self):
-        if self.path == "/api/switch":
+        path_only = urllib.parse.urlsplit(self.path).path
+        if path_only == "/api/switch":
             obj = self._read_json()
             if obj is None:
                 self._send_json({"error": {"message": "invalid JSON body"}}, 400); return
@@ -352,21 +819,17 @@ class Handler(BaseHTTPRequestHandler):
             except RuntimeError as e:
                 self._send_json({"error": {"message": str(e)}}, 500)
             return
-        if self.path == "/api/restart":
-            cur = MANAGER.last_model or "0.8b"
+        if path_only == "/api/restart":
             try:
-                # start_model() short-circuits when the same model is already running,
-                # so stop it first: restart must actually reload the model.
-                MANAGER.stop()
-                self._send_json(MANAGER.start_model(cur))
+                self._send_json(MANAGER.restart())
             except ValueError as e:
                 self._send_json({"error": {"message": str(e)}}, 400)
             except RuntimeError as e:
                 self._send_json({"error": {"message": str(e)}}, 500)
             return
-        if self.path == "/api/stop":
+        if path_only == "/api/stop":
             self._send_json(MANAGER.stop()); return
-        if any(self.path.startswith(p) for p in self._PROXY_POST_PREFIXES):
+        if any(path_only.startswith(p) for p in self._PROXY_POST_PREFIXES):
             self._proxy("POST"); return
         self._send_json({"error": {"message": "not found"}}, 404)
 
@@ -375,14 +838,23 @@ _NOT_FOUND_BODY = b'{"error":{"message":"File Not Found","type":"not_found_error
 
 
 class GateHandler(Handler):
-    """Public listener. A valid ?token=... sets an HttpOnly cookie and redirects
-    to the bare path; subsequent requests use the cookie. Everyone else (port
-    scanners, crawlers, random visitors) gets an ordinary-looking 404 for every
-    path, with no hint that this is a translation service or that a token exists.
-    An Authorization: Bearer <token> header is accepted for non-browser clients.
-    """
+    """Public listener with sliding 180-day HttpOnly cookie, Bearer auth, and CORS preflight."""
+
     def version_string(self):
-        return "nginx"  # don't advertise the manager on the public listener
+        return "nginx"
+
+    def _base_prefix(self) -> str:
+        return GATE_PATH or ""
+
+    def _cookie_header(self, expected: str) -> str:
+        proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
+        host = (self.headers.get("Host") or "").lower()
+        secure_flag = "; Secure" if (proto == "https" or ".ts.net" in host) else ""
+        cookie_path = GATE_PATH if GATE_PATH else "/"
+        return (
+            f"plamo_session={expected}; Path={cookie_path}; HttpOnly"
+            f"{secure_flag}; SameSite=Lax; Max-Age=15552000"
+        )
 
     def send_response(self, code, message=None):
         super().send_response(code, message)
@@ -401,7 +873,8 @@ class GateHandler(Handler):
 
     def _authorized(self):
         parsed = urllib.parse.urlsplit(self.path)
-        token_in_url = urllib.parse.parse_qs(parsed.query).get("token", [""])[0]
+        params = urllib.parse.parse_qs(parsed.query)
+        token_in_url = params.get("token", [""])[0]
         auth = self.headers.get("Authorization", "")
         bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
         cookie_token = ""
@@ -415,11 +888,16 @@ class GateHandler(Handler):
             pass
         expected = hashlib.sha256(GATE_TOKEN.encode("utf-8")).hexdigest()
         if secrets.compare_digest(token_in_url, GATE_TOKEN):
-            self._set_cookie = (f"plamo_session={expected}; Path=/; HttpOnly; Secure; "
-                                "SameSite=Lax; Max-Age=2592000")
+            self._set_cookie = self._cookie_header(expected)
             if self.command == "GET":
+                clean_path = parsed.path if parsed.path != "/" else "/"
+                if GATE_PATH and not clean_path.startswith(GATE_PATH):
+                    clean_path = GATE_PATH + clean_path
+                other_params = {k: v for k, v in params.items() if k != "token"}
+                qs = urllib.parse.urlencode(other_params, doseq=True)
+                loc = f"{clean_path}?{qs}" if qs else clean_path
                 self.send_response(302)
-                self.send_header("Location", GATE_PATH + (parsed.path if parsed.path != "/" else "/"))
+                self.send_header("Location", loc)
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -427,55 +905,91 @@ class GateHandler(Handler):
             return True
         if secrets.compare_digest(bearer, GATE_TOKEN):
             return True
-        return secrets.compare_digest(cookie_token, expected)
+        if secrets.compare_digest(cookie_token, expected):
+            self._set_cookie = self._cookie_header(expected)
+            return True
+        return False
 
     def _check(self, method):
         result = self._authorized()
         if result == "redirect":
             return
         if result is True:
-            # Tailscale Funnel attaches this service at /plamo/; the base app only knows bare paths.
-            if self.path.startswith("/plamo"):
-                self.path = self.path[len("/plamo"):] or "/"
+            if GATE_PATH and self.path.startswith(GATE_PATH):
+                self.path = self.path[len(GATE_PATH):] or "/"
             return method()
         self._deny()
 
     def do_GET(self):     self._check(lambda: super(GateHandler, self).do_GET())
     def do_POST(self):    self._check(lambda: super(GateHandler, self).do_POST())
     def do_HEAD(self):    self._check(lambda: super(GateHandler, self).do_HEAD())
-    def do_OPTIONS(self): self._check(lambda: super(GateHandler, self).do_OPTIONS())
+    def do_OPTIONS(self): super(GateHandler, self).do_OPTIONS()
 
     def handle_one_request(self):
         try:
             return super().handle_one_request()
         except ConnectionError:
-            pass
+            self.close_connection = True
+
+
+def _env_int(name: str, default: int) -> int:
+    val = os.environ.get(name)
+    if val is None or not val.strip():
+        return default
+    try:
+        return int(val.strip())
+    except ValueError:
+        return default
 
 
 def main():
-    global MANAGER, BACKEND_PORT, GATE_TOKEN, GATE_HOST, GATE_PORT, GATE_PATH, LLAMA_SERVER
+    global MANAGER, FAST_MANAGER, BACKEND_PORT, GATE_TOKEN, GATE_HOST, GATE_PORT, GATE_PATH
+    global LLAMA_SERVER, LLAMA_BACKEND, LLAMA_PARALLEL, LLAMA_NGL
+    global LLAMA_FLASH_ATTN, LLAMA_KV_TYPE, LLAMA_BATCH_SIZE, LLAMA_UBATCH_SIZE, LLAMA_SPLIT_MODE
+    global CACHE_MAX_ENTRIES, CACHE
+
     ap = argparse.ArgumentParser(description="PLaMo 3 Translate local model manager")
     ap.add_argument("--model", default="0.8b", help="initial model to load: 0.8b (default) | 2b | 8b")
     ap.add_argument("--port", type=int, default=8000, help="local UI/API port (default 8000, no token needed)")
     ap.add_argument("--backend-port", type=int, default=8001, help="internal llama-server port (default 8001)")
-    ap.add_argument("--public-port", type=int, default=8445, help="local token-gated port for Tailscale Funnel to proxy to (default 8445; Funnel itself may need this port free on the tailnet IP)")
+    ap.add_argument("--fast-model", default=os.environ.get("PLAMO_FAST_MODEL") or None,
+                    help="optional secondary fast model (e.g. 2b) exposed as plamo-3-translate-fast")
+    ap.add_argument("--fast-port", type=int, default=_env_int("PLAMO_FAST_PORT", 8002),
+                    help="internal port for optional fast model (default 8002)")
+    ap.add_argument("--fast-parallel", type=int, default=_env_int("PLAMO_FAST_PARALLEL", 8),
+                    help="parallel slots for optional fast model (default 8)")
+    ap.add_argument("--public-port", type=int, default=8445, help="local token-gated port for Tailscale Funnel (default 8445)")
     ap.add_argument("--public-host", default="0.0.0.0", help="bind address of the public listener (default 0.0.0.0)")
     ap.add_argument("--token", default=None, help="override the access token (otherwise read/generated in .plamo_access_token)")
-    ap.add_argument("--public-path", default="/plamo", help="external path prefix used by Tailscale Funnel for the public listener")
-    ap.add_argument("--llama-server", default=None,
-                    help="path to llama-server(.exe); overrides PLAMO_LLAMA_SERVER and PATH lookup")
+    ap.add_argument("--public-path", default="/plamo", help="external path prefix used by Tailscale Funnel")
+    ap.add_argument("--llama-server", default=None, help="path to llama-server(.exe); overrides PLAMO_LLAMA_SERVER and PATH")
+    ap.add_argument("--parallel", "-np", type=int, default=_env_int("PLAMO_PARALLEL", 64), help="llama-server parallel slots (default 64)")
+    ap.add_argument("--ngl", type=int, default=_env_int("PLAMO_NGL", 99), help="GPU layers to offload (default 99)")
+    ap.add_argument("--flash-attn", default=os.environ.get("PLAMO_FLASH_ATTN", "on"), help="Flash Attention mode: on|off|auto (default on)")
+    ap.add_argument("--kv-type", default=os.environ.get("PLAMO_KV_TYPE", "q8_0"), help="KV cache type: q8_0 (default) | f16 | ''")
+    ap.add_argument("--batch-size", type=int, default=_env_int("PLAMO_BATCH", 2048), help="llama-server logical batch size (default 2048)")
+    ap.add_argument("--ubatch-size", type=int, default=_env_int("PLAMO_UBATCH", 1024), help="llama-server physical ubatch size (default 1024)")
+    ap.add_argument("--split-mode", default=os.environ.get("PLAMO_SPLIT_MODE", "none"), help="llama-server multi-GPU split mode (default none)")
+    ap.add_argument("--cache-size", type=int, default=_env_int("PLAMO_CACHE_SIZE", 50000), help="SQLite LRU cache max entries (default 50000, 0 disables)")
     args = ap.parse_args()
 
-    LLAMA_SERVER = find_llama_server(args.llama_server)
-    if LLAMA_SERVER:
-        print(f"[manager] llama-server: {LLAMA_SERVER}")
-    else:
-        print("[manager] warning: llama-server not found; the UI will still load, but "
-              "translation needs it (--llama-server / PLAMO_LLAMA_SERVER / PATH / winget install ggml.llamacpp).",
-              file=sys.stderr)
+    LLAMA_PARALLEL = max(1, args.parallel)
+    LLAMA_NGL = args.ngl
+    LLAMA_FLASH_ATTN = args.flash_attn
+    LLAMA_KV_TYPE = args.kv_type.strip() if args.kv_type else ""
+    LLAMA_BATCH_SIZE = max(128, args.batch_size)
+    LLAMA_UBATCH_SIZE = max(128, args.ubatch_size)
+    LLAMA_SPLIT_MODE = args.split_mode
+    CACHE_MAX_ENTRIES = max(0, args.cache_size)
+    CACHE = TranslationCache(CACHE_DB_FILE if CACHE_MAX_ENTRIES > 0 else None, CACHE_MAX_ENTRIES)
 
-    # Refuse to start if either port is already serving HTTP (Windows can allow a
-    # second bind via SO_REUSEADDR, silently sending visitors to the wrong server).
+    LLAMA_SERVER = find_llama_server(args.llama_server)
+    LLAMA_BACKEND = detect_llama_backend(LLAMA_SERVER)
+    if LLAMA_SERVER:
+        print(f"[manager] llama-server: {LLAMA_SERVER} (backend: {LLAMA_BACKEND}, -np {LLAMA_PARALLEL}, -ngl {LLAMA_NGL}, -fa {LLAMA_FLASH_ATTN}, kv={LLAMA_KV_TYPE or 'f16'})")
+    else:
+        print("[manager] warning: llama-server not found.", file=sys.stderr)
+
     ports_to_check = [args.port] + ([args.public_port] if args.public_port and args.public_port != args.port else [])
     for port in ports_to_check:
         occupied = False
@@ -483,47 +997,60 @@ def main():
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=1):
                 occupied = True
         except urllib.error.HTTPError:
-            occupied = True  # any HTTP response means the port is already serving
+            occupied = True
         except urllib.error.URLError:
-            pass             # nothing listening — good
+            pass
         if occupied:
-            raise SystemExit(
-                f"[manager] port {port} is already serving HTTP. Stop that process first "
-                f"(check: netstat -ano | findstr :{port}), then start the manager again."
-            )
+            raise SystemExit(f"[manager] port {port} is already serving HTTP. Stop that process first.")
 
     GATE_TOKEN = load_or_create_token(args.token)
     GATE_HOST, GATE_PORT, GATE_PATH = args.public_host, args.public_port, args.public_path
     BACKEND_PORT = args.backend_port
-    MANAGER = Manager(BACKEND_PORT)
-    atexit.register(MANAGER.shutdown)
+    MANAGER = Manager(BACKEND_PORT, initial_model=args.model, parallel=LLAMA_PARALLEL, ctx=CTX, alias=ALIAS)
+    if args.fast_model:
+        FAST_MANAGER = Manager(args.fast_port, initial_model=args.fast_model,
+                               parallel=max(1, args.fast_parallel), ctx=16384, alias=FAST_ALIAS)
 
-    try:
-        first = MANAGER.start_model(args.model)
-        print(f"[manager] PLaMo 3 Translate {first.get('model')} loaded on 127.0.0.1:{BACKEND_PORT} (pid {first.get('pid')})")
-    except Exception as e:
-        print(f"[manager] warning: could not load initial model: {e}", file=sys.stderr)
-        print("[manager] UI is still served; use Start in the UI or POST /api/switch after fixing the model file.", file=sys.stderr)
+    def _shutdown_all():
+        MANAGER.shutdown()
+        if FAST_MANAGER is not None:
+            FAST_MANAGER.shutdown()
+        CACHE.close()
+
+    atexit.register(_shutdown_all)
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     public_server = None
     if GATE_PORT:
         public_server = ThreadingHTTPServer((GATE_HOST, GATE_PORT), GateHandler)
         threading.Thread(target=public_server.serve_forever, name="public-gate", daemon=True).start()
-    print(f"[manager] Local WebUI: http://127.0.0.1:{args.port}/  (no token needed)")
-    print(f"[manager] API:         http://127.0.0.1:{args.port}/v1/ ...  (ctrl+c to quit; stopping the manager also stops the model server)")
+
+    def _boot_models():
+        try:
+            first = MANAGER.start_model(args.model)
+            print(f"[manager] PLaMo 3 Translate {first.get('model')} loaded on 127.0.0.1:{BACKEND_PORT} (pid {first.get('pid')})")
+        except Exception as e:
+            print(f"[manager] warning: could not load initial model: {e}", file=sys.stderr)
+        if FAST_MANAGER is not None:
+            try:
+                fast = FAST_MANAGER.start_model(args.fast_model)
+                print(f"[manager] Fast model {fast.get('model')} ({FAST_ALIAS}) loaded on 127.0.0.1:{args.fast_port} (pid {fast.get('pid')})")
+            except Exception as e:
+                print(f"[manager] warning: could not load fast model: {e}", file=sys.stderr)
+
+    threading.Thread(target=_boot_models, name="initial-model-load", daemon=True).start()
+
+    print(f"[manager] Local WebUI: http://127.0.0.1:{args.port}/  (cache: {CACHE.size()} entries)")
     if public_server:
         print(f"[manager] Public gate: http://<host>:{GATE_PORT}/?token={GATE_TOKEN}")
-        print(f"[manager]   (Tailscale Funnel: https://<your-host>.ts.net:<funnel-port>{GATE_PATH}/?token={GATE_TOKEN})")
-        print(f"[manager]   token file: {TOKEN_FILE}  (delete it and restart to rotate)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\n[manager] shutting down model server ...")
+        print("\n[manager] shutting down ...")
     finally:
         if public_server:
             public_server.shutdown()
-        MANAGER.shutdown()
+        _shutdown_all()
 
 
 if __name__ == "__main__":
