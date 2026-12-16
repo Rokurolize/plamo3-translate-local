@@ -8,8 +8,12 @@ Everything in this repo is stdlib Python + one self-contained HTML file. The onl
 
 - **Two permanent panels**: Japanese → English and English → Japanese at the same time.
 - **Icon controls**: the 📋 button to the left of each "Original" label pastes clipboard text (replacing the old text) and translates immediately; the ✕ button next to it clears both boxes. A matching ⧉ button to the left of each "Translation" label copies the result. Auto-reverse verification and paragraph highlight included.
+- **Adjustable panel widths** on desktop. Drag the center divider or use the left and right arrow keys. Double-click to restore equal widths. The browser remembers the split.
 - **Draggable divider** between Original and Translation in each panel — resize the two boxes to suit your reading (pointer drag, arrow keys, saved across reloads).
 - **Sync scroll on by default**: scrolling or clicking a paragraph in one field brings the matching paragraph into view in the other, using real line positions rather than character-count estimates.
+- **Reading mode** opens completed translations in a full-window view. Use Back or Esc to return, and ⛶ to reopen. Uncheck Auto-open in the reader for manual use. Automatic reverse translations stay in the background.
+- **Markdown preview** in each translation panel renders headings, lists, tables and code after streaming finishes. Each panel remembers its setting (off by default). Copy, share and reverse translation keep the original Markdown. The bundled markdown-it parser works offline. Raw HTML stays visible as text and images show only their alt text.
+- **Reading position** resets to the top of each completed translation on desktop and mobile. With Sync scroll enabled, the source returns to the top too. Markdown preview syncs by scroll percentage because formatting changes paragraph layout. Switch back to plain text for matching paragraph highlights.
 - **Live model switch** between `0.8b`, `2b`, and `8b` without restarting the manager or reconfiguring API clients (alias is always `plamo-3-translate`).
 - **OpenAI-compatible** `/v1/completions` and `/v1/chat/completions` proxies, including SSE streaming.
 - **Token-gated public listener** for Tailscale Funnel; everyone else sees an ordinary 404 for every path.
