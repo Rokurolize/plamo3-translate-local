@@ -18,7 +18,7 @@
 - In `Handler`, keep `close_connection = True` on `ConnectionError` (dead clients used to spin a core) and stream SSE with `read1()`/`flush()` (buffered `read()` breaks streaming).
 
 ## WebUI (`webui/index.html`, one self-contained file)
-- Desktop shows both panels (JA→EN, EN→JA) at once; phones (≤900px) use `.dir-tab` tabs for one direction at a time. Single 📋 button left of "Original" pastes/replaces and translates, or clears both boxes if the clipboard is empty; ⧉ copy sits left of "Translation". Do not reintroduce a separate Clear button.
+- Desktop shows both panels (JA→EN, EN→JA) at once; phones (≤900px) use `.dir-tab` tabs for one direction at a time. The 📋 button left of "Original" pastes/replaces and translates; ✕ next to it clears both boxes (an empty clipboard must NOT clear text). ⧉ copy sits left of "Translation".
 - Mobile CSS keeps text inputs at 16px and touch targets ≥36px (iOS auto-zoom / usability). The Fit control was removed deliberately.
 - The highlight mirror must reproduce `textarea.value` exactly: `paraRanges()` keeps real separators (`\n` or `\n[ \t]*\n`), never hard-code `'\n\n'`. Each paragraph is a `data-para` node used for real line-box scroll sync. Both mirrors need definite height (`height:100%`) or the highlight offset equals `scrollTop`.
 - `.resize-handle` resizes the source box (pointer/touch + arrow keys) and persists the height in localStorage.
