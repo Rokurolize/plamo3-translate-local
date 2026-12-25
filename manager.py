@@ -457,10 +457,10 @@ class Manager:
                     self._stop_locked()
                     raise RuntimeError("llama-server did not become healthy in time")
                 self.ready = True
-                return {"switched": True, **self.status()}
             finally:
                 self.loading = False
                 self.loading_model = None
+            return {"switched": True, **self.status()}
 
     def restart(self) -> dict:
         with self.lock:
@@ -476,10 +476,10 @@ class Manager:
                     self._stop_locked()
                     raise RuntimeError("llama-server did not become healthy in time")
                 self.ready = True
-                return {"switched": True, **self.status()}
             finally:
                 self.loading = False
                 self.loading_model = None
+            return {"switched": True, **self.status()}
 
     def ensure_running(self) -> bool:
         if self.is_ready():

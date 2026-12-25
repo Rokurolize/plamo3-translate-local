@@ -1046,9 +1046,9 @@ async function switchModel(m) {
   }, 500);
   setStatus(`Switching to ${label}…`, "busy");
   try {
-    const s = await apiPost("/api/switch", { model: m });
+    await apiPost("/api/switch", { model: m });
     clearInterval(tick);
-    updateModelUI(s);
+    await refreshModelStatus(true);
     const sec = ((performance.now() - t0) / 1000).toFixed(1);
     setStatus(`PLaMo 3 Translate ${label} ready (${sec}s).`, "ok");
   } catch (e) {
@@ -1092,8 +1092,8 @@ async function restartModel() {
   setControlsDisabled(true);
   setStatus("Restarting model server…", "busy");
   try {
-    const s = await apiPost("/api/restart", {});
-    updateModelUI(s);
+    await apiPost("/api/restart", {});
+    await refreshModelStatus(true);
     setStatus("Model server restarted.", "ok");
   } catch (e) {
     setStatus("Could not restart: " + e.message, "err");
