@@ -559,29 +559,41 @@
   @media (max-width: 400px) {
     .io .label .count { display: none; }
   }
+  /* Reader: covers only the boards, so the topbar stays usable. */
+  .boards { position: relative; }
   #reader {
-    position: fixed; inset: 0; margin: 0; padding: 0; border: 0;
-    width: 100%; height: 100%; max-width: none; max-height: none;
+    position: absolute; inset: 0; z-index: 20;
+    display: flex; flex-direction: column;
     background: var(--pane); color: var(--text);
+    border-top: 1px solid var(--border);
+    transition: background-color .15s;
   }
-  #reader[open] { display: flex; flex-direction: column; }
-  .reader-bar {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-    padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
-    border-bottom: 1px solid var(--border);
+  #reader[hidden] { display: none; }
+  #readerScroll {
+    flex: 1; min-height: 0; overflow: auto; outline: none; cursor: pointer;
+    padding: 28px max(168px, (100% - 44rem) / 2) 96px;
   }
-  .reader-bar button, .reader-bar label { min-height: 36px; }
-  .reader-bar label { display: flex; align-items: center; gap: 4px; font-size: .85rem; }
-  #readerBack { margin-right: auto; color: var(--accent); }
+  /* Shrink-wrapped so the space beside short lines also counts as margin. */
   #readerText {
-    flex: 1; min-height: 0; overflow: auto; overflow-wrap: anywhere;
-    font-size: 1.125rem; line-height: 1.85; outline: none;
-    padding: clamp(20px, 4vw, 56px) max(5%, (100% - 44rem) / 2) calc(64px + env(safe-area-inset-bottom));
+    width: fit-content; max-width: 100%; padding: 12px; cursor: text;
+    overflow-wrap: anywhere; font-size: 1.125rem; line-height: 1.85;
   }
   #readerText:not(.markdown) { white-space: pre-wrap; }
-  @media (max-width: 420px) {
-    .reader-bar { gap: 4px; padding-inline: 6px; }
-    .reader-bar button { padding-inline: 7px; font-size: .82rem; }
+  #readerText.waiting { color: var(--muted); }
+  @media (hover: hover) {
+    #reader:has(#readerScroll:hover):not(:has(#readerText:hover)) { background: var(--pane-alt); }
+  }
+  .reader-bar { position: absolute; top: 10px; right: 24px; display: flex; gap: 8px; }
+  #readerBack { display: none; margin-right: auto; color: var(--accent); }
+  @media (max-width: 900px), (pointer: coarse) and (max-height: 500px) {
+    .reader-bar {
+      position: static; align-items: center;
+      padding: 6px 10px; border-bottom: 1px solid var(--border);
+    }
+    .reader-bar button { min-height: 36px; }
+    #readerBack { display: block; }
+    #readerScroll { padding: 12px 5% calc(64px + env(safe-area-inset-bottom)); }
+    body.reading .mobile-dock { display: none; }
   }
 </style>
 </head>
@@ -615,6 +627,9 @@
       </label>
       <label class="autolabel" title="Follow the matching paragraph when scrolling or clicking">
         <input type="checkbox" id="syncScroll" checked> Sync scroll
+      </label>
+      <label class="autolabel" title="Open the large reading view automatically after translation">
+        <input type="checkbox" id="autoRead"> Auto-open
       </label>
     </span>
   </div>
@@ -695,16 +710,15 @@
       </div>
     </div>
   </section>
+  <section id="reader" aria-label="Translation reader" hidden>
+    <div class="reader-bar">
+      <button id="readerBack" type="button" title="Back to translator">← Back</button>
+      <button id="readerMarkdown" class="markdownBtn" type="button" aria-pressed="false">Markdown</button>
+      <button id="readerCopy" class="icon-btn" type="button" title="Copy translation" aria-label="Copy translation">⧉</button>
+    </div>
+    <div id="readerScroll" tabindex="0" title="Click the margin or press Esc to go back. Ctrl+V translates new text."><div id="readerText" title=""></div></div>
+  </section>
 </main>
-<dialog id="reader" aria-label="Translation reader">
-  <div class="reader-bar">
-    <button id="readerBack" title="Back to translator (Esc)">← Back</button>
-    <label title="Open reader automatically after translation"><input type="checkbox" id="autoRead"> Auto-open</label>
-    <button id="readerMarkdown" class="markdownBtn" aria-pressed="false">Markdown</button>
-    <button id="readerCopy" class="icon-btn" aria-label="Copy translation">⧉</button>
-  </div>
-  <div id="readerText" tabindex="0" autofocus></div>
-</dialog>
 
 <nav class="mobile-dock" aria-label="Quick actions">
   <button id="dockPaste" type="button" title="Paste and translate" aria-label="Paste">📋</button>
@@ -830,6 +844,7 @@ const MODEL_LABEL = { "8b": "8B", "2b": "2B", "0.8b": "0.8B" };
 let currentModel = "0.8b";
 let serverBusy = false;
 let pollTimer = null;
+let readingBoard = null;  // board shown in the reader, or null while it is closed
 
 const MOBILE_MQ = window.matchMedia('(max-width: 900px), (pointer: coarse) and (max-height: 500px)');
 const isMobile = () => MOBILE_MQ.matches;
@@ -879,9 +894,11 @@ document.addEventListener("click", (e) => {
   }
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || reader.open) return;
+  if (e.key !== "Escape") return;
   if (menuPanel.classList.contains("open")) {
     menuPanel.classList.remove("open");
+  } else if (readingBoard) {
+    closeReader();
   } else if (BOARDS.some(b => b._controller)) {
     abortAll();
     setStatus("Stopped. Partial translation kept.", "busy");
@@ -939,6 +956,7 @@ function setControlsDisabled(disabled) {
 
 function setActiveBoard(id, persist = true) {
   const board = document.getElementById(id) || document.getElementById('ja-en');
+  if (readingBoard) closeReader();
   BOARDS.forEach(b => b.classList.toggle('active', b === board));
   document.querySelectorAll('.dir-tab').forEach(tab => {
     const active = tab.dataset.board === board.id;
@@ -1160,38 +1178,82 @@ function updateMarkdown(board) {
   preview.scrollTop = 0;
 }
 
-const reader = $('reader'), readerText = $('readerText'), autoRead = $('autoRead');
-let readingBoard = null;
+const reader = $('reader'), readerScroll = $('readerScroll'), readerText = $('readerText'), autoRead = $('autoRead');
+let readerShown = null, readerClosedAt = -Infinity;
 autoRead.checked = loadBool('plamo-auto-read', true);
 autoRead.onchange = () => saveBool('plamo-auto-read', autoRead.checked);
 
 function renderReader() {
-  const preview = q(readingBoard, '.markdown');
-  $('readerMarkdown').setAttribute('aria-pressed', !preview.hidden);
-  readerText.classList.toggle('markdown', !preview.hidden);
-  if (preview.hidden) readerText.textContent = q(readingBoard, '.output').value;
-  else readerText.replaceChildren(...preview.cloneNode(true).childNodes);
-  readerText.scrollTop = 0;
+  const preview = q(readingBoard, '.markdown'), text = q(readingBoard, '.output').value;
+  const formatted = !preview.hidden, waiting = !text && !!readingBoard._controller;
+  $('readerMarkdown').setAttribute('aria-pressed', q(readingBoard, '.markdownBtn').getAttribute('aria-pressed'));
+  const key = `${formatted}|${waiting}|${text}`;
+  if (key === readerShown) return;  // keep the reader's text selection
+  readerShown = key;
+  readerText.classList.toggle('markdown', formatted);
+  readerText.classList.toggle('waiting', waiting);
+  if (formatted) readerText.replaceChildren(...preview.cloneNode(true).childNodes);
+  else readerText.textContent = waiting ? 'Translating…' : text;
 }
 function openReader(board) {
-  if (reader.open || board._controller || !q(board, '.output').value.trim()) return;
+  if (readingBoard || board._controller || !q(board, '.output').value.trim()) return;
   readingBoard = board;
   readerText.lang = board.dataset.target;
   renderReader();
-  reader.showModal();
-  readerText.focus();
+  reader.hidden = false;
+  document.body.classList.add('reading');
+  for (const el of reader.parentElement.children) if (el !== reader) el.inert = true;
+  readerScroll.scrollTop = 0;
+  readerScroll.focus({ preventScroll: true });
 }
-$('readerBack').onclick = () => reader.close();
+function closeReader() {
+  const board = readingBoard;
+  if (!board) return;
+  readingBoard = readerShown = null;
+  readerClosedAt = performance.now();
+  reader.hidden = true;
+  readerText.replaceChildren();
+  document.body.classList.remove('reading');
+  for (const el of reader.parentElement.children) el.inert = false;
+  if (!isMobile()) q(board, '.source').focus({ preventScroll: true });
+}
+$('readerBack').onclick = closeReader;
 $('readerCopy').onclick = () => copyTranslation(readingBoard);
 $('readerMarkdown').onclick = () => {
   q(readingBoard, '.markdownBtn').click();
   renderReader();
 };
-reader.onclose = () => {
-  readerText.replaceChildren();
-  if (!isMobile()) q(readingBoard, '.source').focus({ preventScroll: true });
-  readingBoard = null;
-};
+
+// Clicking the margin goes back; text, links, text-selection drags and the scrollbar do not.
+let marginPress = null;
+const onMargin = (e) => !readerText.contains(e.target)
+  && e.clientX < readerScroll.getBoundingClientRect().left + readerScroll.clientWidth;
+readerScroll.addEventListener('pointerdown', (e) => {
+  marginPress = e.button === 0 && onMargin(e) ? { x: e.clientX, y: e.clientY } : null;
+});
+readerScroll.addEventListener('click', (e) => {
+  const press = marginPress;
+  marginPress = null;
+  // detail > 1 is the tail of a double-click on the button that opened the reader.
+  if (press && e.detail < 2 && onMargin(e) && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 6) closeReader();
+});
+// The second half of a double-click must not press a button that was under the reader.
+reader.parentElement.addEventListener('click', (e) => {
+  if (e.detail > 1 && performance.now() - readerClosedAt < 500) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+// Paste while reading: replace the source and translate without leaving the reader.
+document.addEventListener('paste', (e) => {
+  if (!readingBoard) return;
+  e.preventDefault();
+  const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+  if (!text.trim()) { setStatus("Clipboard has no text.", "err"); return; }
+  const board = readingBoard;
+  q(board, '.source').value = text;
+  q(board, '.undoBtn').classList.remove('visible');
+  updateCounts(board, false);
+  readerScroll.scrollTop = 0;
+  translateBoard(board, { replace: true });
+});
 
 function updateCounts(board, streaming = false) {
   const src = q(board, '.source'), out = q(board, '.output');
@@ -1202,6 +1264,7 @@ function updateCounts(board, streaming = false) {
     scheduleDraftSave(board, src.value);
     scheduleMirrorUpdate(board, src);
   }
+  if (board === readingBoard) renderReader();
 }
 
 async function translateBoard(board, opts = {}) {
@@ -1569,6 +1632,7 @@ async function translateBoard(board, opts = {}) {
           (!isMobile() || board === activeBoard()) && source.value.trim() === src) {
         openReader(board);
       }
+      if (board === readingBoard && !output.value.trim()) closeReader();  // failed: nothing to read
       updateDockState();
     }
   }
@@ -1585,7 +1649,7 @@ async function copyTranslation(board) {
     copied = true;
   } catch (_) {
     try {
-      if (reader.open) {
+      if (readingBoard) {
         const temp = document.createElement('textarea');
         temp.value = text;
         reader.append(temp);
@@ -1609,7 +1673,7 @@ async function copyTranslation(board) {
     btn._copyTimer = setTimeout(() => { btn.textContent = "⧉"; }, 1200);
   };
   flash(button);
-  if (reader.open) flash($('readerCopy'));
+  if (readingBoard) flash($('readerCopy'));
   if (isMobile()) flash(dockCopy);
   setStatus(copied ? "Copied to clipboard." : "Copy failed — select and copy manually.", copied ? "ok" : "err");
 }

@@ -23,6 +23,7 @@
 - Desktop shows both panels (JA→EN, EN→JA) at once; phones (≤900px) use `.dir-tab` tabs for one direction at a time. The 📋 button left of "Original" pastes/replaces and translates; ✕ next to it clears both boxes (an empty clipboard must NOT clear text). ⧉ copy sits left of "Translation".
 - Mobile CSS keeps text inputs at 16px and touch targets ≥36px (iOS auto-zoom / usability). The Fit control was removed deliberately.
 - The highlight mirror must reproduce `textarea.value` exactly: `paraRanges()` keeps real separators (`\n` or `\n[ \t]*\n`), never hard-code `'\n\n'`. Each paragraph is a `data-para` node used for real line-box scroll sync. Both mirrors need definite height (`height:100%`) or the highlight offset equals `scrollTop`.
+- `#reader` covers only `.boards`; keep the topbar visible and clickable. Clicking anything but the text closes it, while text clicks, selection drags and the scrollbar must not. Do not bring back a full-window dialog that needs a trip to a Back button (desktop).
 - `.resize-handle` resizes the source box (pointer/touch + arrow keys) and persists the height in localStorage.
 
 ## Verify
