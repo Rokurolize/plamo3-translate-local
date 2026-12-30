@@ -7,6 +7,7 @@
 
 ## Architecture
 - `manager.py` is stdlib-only: WebUI/control API on `127.0.0.1:8000`, proxies `/v1/*` to `llama-server` on `8001`, optional token-gated listener on `0.0.0.0:8445` forwarded by Tailscale Funnel port `10000`, path `/plamo/`.
+- `console.py` owns everything printed in the console window (Japanese, one line per burst of requests). `llama-server` stdout is piped to `llama-server-<port>.log`; the pipe must always be drained or the server freezes. Never print or log source/translated text on success.
 - Fixed contracts: alias `plamo-3-translate` (clients depend on it); `CTX = 32768` is the model training limit, not a tunable.
 - `llama-server` must be build >= b12182; `unknown tokenizer: 'plamo3'` means upgrade llama.cpp, not a prompt bug.
 - Raw PFML pass-through must begin exactly `<|plamo:tag|>dataset<|plamo:msg|>translation`; source text and ordinary chat messages must not contain literal `<|plamo:` tokens (Jinja parser error).
@@ -25,7 +26,7 @@
 
 ## Verify
 ```sh
-uv run --no-project python -m py_compile manager.py fetch-models.py translate_test.py
+uv run --no-project python -m py_compile manager.py console.py fetch-models.py translate_test.py
 curl.exe http://127.0.0.1:8000/api/status
 uv run --no-project python translate_test.py
 curl.exe -o NUL -w "%{http_code}" http://127.0.0.1:8445/          # expect 404

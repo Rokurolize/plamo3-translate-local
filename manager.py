@@ -49,6 +49,8 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import console
+
 HERE = Path(__file__).resolve().parent
 LLAMA_SERVER = None        # resolved in main(); see find_llama_server()
 LLAMA_BACKEND = "unknown"  # "cuda" | "vulkan" | "cpu" | "unknown"
@@ -416,13 +418,31 @@ class Manager:
             cmd.extend(["-ctk", LLAMA_KV_TYPE, "-ctv", LLAMA_KV_TYPE])
         if LLAMA_SPLIT_MODE:
             cmd.extend(["-sm", LLAMA_SPLIT_MODE])
-        self.proc = subprocess.Popen(cmd, cwd=str(HERE))
+        console.log(f"モデル {name} を読み込んでいます…")
+        self.proc = subprocess.Popen(cmd, cwd=str(HERE), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        threading.Thread(target=self._watch_server, args=(self.proc, name),
+                         name="llama-log", daemon=True).start()
         self.model = name
         self.last_model = name
         self.ready = False
 
+    def _watch_server(self, proc, name: str):
+        """Send llama-server output to its log file and report an unexpected exit."""
+        server_log = console.ServerLog(HERE / f"llama-server-{self.backend_port}.log")
+        server_log.drain(proc.stdout)
+        code = proc.wait()
+        time.sleep(0.5)  # Ctrl+C reaches the child first; let shutdown() clear self.proc
+        if self.proc is not proc:
+            return  # stopped, switched or restarted on purpose
+        console.log(f"【異常】モデル {name} が予期せず停止しました (終了コード {code})。"
+                    "次に翻訳すると自動で再起動を試みます。")
+        for line in server_log.errors:
+            console.log(f"  {line[:300]}")
+        console.log(f"  詳しい記録: {server_log.path}")
+
     def _wait_health(self, timeout: float = 180.0) -> bool:
-        deadline = time.time() + timeout
+        started = time.time()
+        deadline = started + timeout
         url = f"http://127.0.0.1:{self.backend_port}/health"
         while time.time() < deadline:
             if self.proc is None or self.proc.poll() is not None:
@@ -430,9 +450,11 @@ class Manager:
             try:
                 with urllib.request.urlopen(url, timeout=2) as r:
                     if r.status == 200:
+                        console.log(f"モデル {self.model} の準備ができました ({time.time() - started:.1f}秒)")
                         return True
             except Exception:
                 time.sleep(0.25)
+        console.log(f"【異常】モデル {self.model} が{timeout:.0f}秒たっても起動しません。")
         return False
 
     def _model_path(self, name: str) -> Path:
@@ -495,6 +517,8 @@ class Manager:
 
     def stop(self) -> dict:
         with self.lock:
+            if self.is_running():
+                console.log(f"モデル {self.model} を停止しました")
             self._stop_locked()
             return self.status()
 
@@ -689,6 +713,35 @@ class Handler(BaseHTTPRequestHandler):
                     raise
 
     def _proxy(self, method):
+        self._burst = None
+        self._outcome = {"cancelled": True}  # replaced once a response is delivered
+        try:
+            self._proxy_request(method)
+        finally:
+            if self._burst is not None:
+                console.ACTIVITY.end(self._burst, **self._outcome)
+
+    def _begin_activity(self, path_only, body):
+        if path_only not in ("/v1/chat/completions", "/v1/completions"):
+            return
+        try:
+            payload = json.loads(body)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return
+        if isinstance(payload, dict):
+            self._burst = console.ACTIVITY.begin(*console.describe_request(payload))
+
+    def _record_outcome(self, path_only, status, raw=b"", cached=False):
+        if self._burst is None:
+            return
+        if status >= 400:
+            detail = bytes(raw[:300]).decode("utf-8", "replace")
+            self._outcome = {"error": f"HTTP {status} {detail}"}
+        else:
+            text, _, _ = _extract_sse_text(bytes(raw), path_only == "/v1/chat/completions")
+            self._outcome = {"chars_out": len(text), "cached": cached}
+
+    def _proxy_request(self, method):
         parsed = urllib.parse.urlsplit(self.path)
         path_only = parsed.path
 
@@ -705,6 +758,7 @@ class Handler(BaseHTTPRequestHandler):
         cache_state = "bypass"
         cache_slot = None
         if method == "POST" and body:
+            self._begin_activity(path_only, body)
             body, target_mgr, cache_key = _prepare_translation_request(path_only, body)
 
         if method == "POST" and path_only.startswith("/v1/") and target_mgr is not None and not target_mgr.is_ready():
@@ -715,6 +769,7 @@ class Handler(BaseHTTPRequestHandler):
             if cache_state == "hit":
                 status, ctype, cached_body = cache_slot
                 self._send_bytes(cached_body, status, ctype, {"X-PLaMo-Cache": "HIT"})
+                self._record_outcome(path_only, status, cached_body, cached=True)
                 return
             if cache_state == "wait":
                 ev, box = cache_slot
@@ -722,6 +777,7 @@ class Handler(BaseHTTPRequestHandler):
                 if box:
                     status, ctype, cached_body = box[0]
                     self._send_bytes(cached_body, status, ctype, {"X-PLaMo-Cache": "COALESCED"})
+                    self._record_outcome(path_only, status, cached_body, cached=True)
                     return
                 cache_key = None
                 cache_state = "bypass"
@@ -744,6 +800,7 @@ class Handler(BaseHTTPRequestHandler):
                 status, src_headers = resp.status, resp.headers
             except Exception as e:
                 drop_conn = True
+                self._outcome = {"error": f"モデルに接続できません ({e})"}
                 if cache_state == "owner" and cache_key:
                     CACHE.finish(cache_key, None)
                     cache_state = "bypass"
@@ -763,6 +820,7 @@ class Handler(BaseHTTPRequestHandler):
                 CACHE.finish(cache_key, (status, content_type, raw))
                 cache_state = "done"
                 self._send_bytes(raw, status, content_type, {"X-PLaMo-Cache": "MISS"})
+                self._record_outcome(path_only, status, raw)
                 return
 
             record_sse = (cache_state == "owner" and cache_key is not None and is_sse and status == 200)
@@ -785,6 +843,7 @@ class Handler(BaseHTTPRequestHandler):
                             break
                         self.wfile.write(chunk)
                         self.wfile.flush()
+                    self._record_outcome(path_only, status)
                 except ConnectionError:
                     drop_conn = True
                     self.close_connection = True
@@ -810,6 +869,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(b"0\r\n\r\n")
                     self.wfile.flush()
                     sse_ok = True
+                    self._record_outcome(path_only, status, sse_buf or b"")
                 except ConnectionError:
                     drop_conn = True
                     self.close_connection = True
@@ -1076,6 +1136,8 @@ class Handler(BaseHTTPRequestHandler):
                     except Exception:
                         pass
 
+        pending = {i: console.ACTIVITY.begin(target, len(text)) for i, text in enumerate(chunks)}
+        chars_out = [0] * len(chunks)
         pool = ThreadPoolExecutor(max_workers=workers)
         try:
             for i, text in enumerate(chunks):
@@ -1090,7 +1152,9 @@ class Handler(BaseHTTPRequestHandler):
                     if cancel_ev.is_set():
                         break
                     continue
+                chars_out[ev["i"]] += len(ev.get("d") or "")
                 if "error" in ev:
+                    console.ACTIVITY.end(pending.pop(ev["i"]), error=ev["error"])
                     cancel_ev.set()
                     close_active_conns()
                     try:
@@ -1102,6 +1166,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if ev.get("done"):
                     completed += 1
+                    console.ACTIVITY.end(pending.pop(ev["i"]), chars_out[ev["i"]], cached=bool(ev.get("cached")))
                 try:
                     self._write_sse_chunk(ev)
                 except ConnectionError:
@@ -1119,6 +1184,8 @@ class Handler(BaseHTTPRequestHandler):
             except ConnectionError:
                 self.close_connection = True
         finally:
+            for burst in pending.values():
+                console.ACTIVITY.end(burst, cancelled=True)
             cancel_ev.set()
             close_active_conns()
             pool.shutdown(wait=False, cancel_futures=True)
@@ -1341,6 +1408,7 @@ def main():
     ap.add_argument("--split-mode", default=os.environ.get("PLAMO_SPLIT_MODE", "none"), help="llama-server multi-GPU split mode (default none)")
     ap.add_argument("--cache-size", type=int, default=_env_int("PLAMO_CACHE_SIZE", 50000), help="SQLite LRU cache max entries (default 50000, 0 disables)")
     args = ap.parse_args()
+    console.setup()
 
     LLAMA_PARALLEL = max(1, args.parallel)
     LLAMA_NGL = args.ngl
@@ -1355,9 +1423,9 @@ def main():
     LLAMA_SERVER = find_llama_server(args.llama_server)
     LLAMA_BACKEND = detect_llama_backend(LLAMA_SERVER)
     if LLAMA_SERVER:
-        print(f"[manager] llama-server: {LLAMA_SERVER} (backend: {LLAMA_BACKEND}, -np {LLAMA_PARALLEL}, -ngl {LLAMA_NGL}, -fa {LLAMA_FLASH_ATTN}, kv={LLAMA_KV_TYPE or 'f16'})")
+        console.log(f"llama-server: {LLAMA_SERVER} (backend: {LLAMA_BACKEND}, -np {LLAMA_PARALLEL}, -ngl {LLAMA_NGL}, -fa {LLAMA_FLASH_ATTN}, kv={LLAMA_KV_TYPE or 'f16'})")
     else:
-        print("[manager] warning: llama-server not found.", file=sys.stderr)
+        console.log("【異常】llama-server が見つかりません。")
 
     ports_to_check = [args.port] + ([args.public_port] if args.public_port and args.public_port != args.port else [])
     for port in ports_to_check:
@@ -1396,26 +1464,24 @@ def main():
 
     def _boot_models():
         try:
-            first = MANAGER.start_model(args.model)
-            print(f"[manager] PLaMo 3 Translate {first.get('model')} loaded on 127.0.0.1:{BACKEND_PORT} (pid {first.get('pid')})")
+            MANAGER.start_model(args.model)
         except Exception as e:
-            print(f"[manager] warning: could not load initial model: {e}", file=sys.stderr)
+            console.log(f"【異常】モデルを読み込めませんでした: {e}")
         if FAST_MANAGER is not None:
             try:
-                fast = FAST_MANAGER.start_model(args.fast_model)
-                print(f"[manager] Fast model {fast.get('model')} ({FAST_ALIAS}) loaded on 127.0.0.1:{args.fast_port} (pid {fast.get('pid')})")
+                FAST_MANAGER.start_model(args.fast_model)
             except Exception as e:
-                print(f"[manager] warning: could not load fast model: {e}", file=sys.stderr)
+                console.log(f"【異常】高速用モデルを読み込めませんでした: {e}")
 
     threading.Thread(target=_boot_models, name="initial-model-load", daemon=True).start()
 
-    print(f"[manager] Local WebUI: http://127.0.0.1:{args.port}/  (cache: {CACHE.size()} entries)")
+    console.log(f"翻訳画面: http://127.0.0.1:{args.port}/  (保存済みの訳 {CACHE.size():,}件)")
     if public_server:
-        print(f"[manager] Public gate: http://<host>:{GATE_PORT}/?token={GATE_TOKEN}")
+        console.log(f"外部公開用: http://<host>:{GATE_PORT}/?token={GATE_TOKEN}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\n[manager] shutting down ...")
+        console.log("終了しています…")
     finally:
         if public_server:
             public_server.shutdown()

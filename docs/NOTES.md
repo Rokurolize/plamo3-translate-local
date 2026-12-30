@@ -31,6 +31,10 @@ This file preserves the reasoning behind the current design so future contributo
 - The running chain is `svchost.exe (Task Scheduler) → cmd → uv → python (manager.py) → llama-server.exe`, entirely detached from the interactive shell.
 - `run-at-logon.bat` discards output so logs cannot grow without bound.
 
+## Console output
+
+`llama-server` used to inherit the console, so each translated chunk printed about ten lines of slot timings and the window was useless. Its output now goes through a pipe to `llama-server-<port>.log` (2 MB cap plus one `.old.log`), and `console.py` prints one summary per burst of requests, grouped by target language. An unexpected `llama-server` exit is reported with its exit code and last error lines; intentional stops clear `Manager.proc` first, which is how the two are told apart.
+
 ## The non-ASCII batch-file bug
 
 Adding a `rem` comment containing the Japanese project folder name to `start-plamo.bat` broke cmd.exe under Task Scheduler's console codepage: the UTF-8 bytes decoded into shell metacharacters and cmd tried to run `'oint'` and `'0.8b'` as commands. All `.bat` files are now **pure ASCII** and use `%~dp0` instead of literal paths. This is why `AGENTS.md` calls it a hard rule.
