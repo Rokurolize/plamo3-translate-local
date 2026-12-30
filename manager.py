@@ -201,11 +201,34 @@ class TranslationCache:
                     "ctype TEXT NOT NULL, body BLOB NOT NULL, ts REAL NOT NULL)"
                 )
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_cache_ts ON cache(ts)")
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS model_files (model TEXT PRIMARY KEY, ident TEXT NOT NULL)"
+                )
                 conn.commit()
                 self._db = conn
             except Exception as e:
                 print(f"[manager] warning: SQLite cache disabled ({e})", file=sys.stderr)
                 self._db = None
+
+    def model_tag(self, name: str, path: Path) -> str:
+        """Cache identity of a weights file.
+
+        The first file seen for a model keeps the plain name, so entries saved before
+        files were tracked stay valid; a replaced file gets its own tag.
+        """
+        st = path.stat()
+        ident = f"{st.st_size}-{st.st_mtime_ns}"
+        with self._lock:
+            if self._db is not None:
+                try:
+                    self._db.execute("INSERT OR IGNORE INTO model_files(model, ident) VALUES(?, ?)", (name, ident))
+                    self._db.commit()
+                    row = self._db.execute("SELECT ident FROM model_files WHERE model = ?", (name,)).fetchone()
+                    if row and row[0] == ident:
+                        return name
+                except sqlite3.Error:
+                    pass
+        return f"{name}@{ident}"
 
     def size(self) -> int:
         with self._lock:
@@ -338,6 +361,7 @@ class Manager:
         self.lock = threading.Lock()
         self.model = None
         self.proc = None
+        self.session = None  # (process, cache tag) of the current server; new object per spawn
         self.ready = False
         self.loading = False
         self.loading_model = None
@@ -372,6 +396,7 @@ class Manager:
 
     def _stop_locked(self):
         proc, self.proc = self.proc, None
+        self.session = None
         self.ready = False
         if proc is None:
             return
@@ -419,9 +444,11 @@ class Manager:
         if LLAMA_SPLIT_MODE:
             cmd.extend(["-sm", LLAMA_SPLIT_MODE])
         console.log(f"モデル {name} を読み込んでいます…")
+        tag = CACHE.model_tag(name, model_path)
         self.proc = subprocess.Popen(cmd, cwd=str(HERE), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         threading.Thread(target=self._watch_server, args=(self.proc, name),
                          name="llama-log", daemon=True).start()
+        self.session = (self.proc, tag)
         self.model = name
         self.last_model = name
         self.ready = False
@@ -535,17 +562,19 @@ BACKEND_PORT = None
 def _prepare_translation_request(path_only: str, body: bytes):
     """Inject safe PLaMo defaults when omitted, pick target manager (primary vs fast),
     and compute a persistent cache key for non-streaming /v1/chat/completions.
-    Returns (patched_body_bytes, target_manager, cache_key_or_None).
+    Returns (patched_body_bytes, target_manager, cache_key_or_None, session). Store a result
+    under the key only while target_manager.session is still that session: otherwise a model
+    switch happened and another model may have produced it.
     """
     target_mgr = MANAGER
     if not body or path_only not in ("/v1/chat/completions", "/v1/completions"):
-        return body, target_mgr, None
+        return body, target_mgr, None, None
     try:
         payload = json.loads(body)
     except (json.JSONDecodeError, UnicodeDecodeError):
-        return body, target_mgr, None
+        return body, target_mgr, None, None
     if not isinstance(payload, dict):
-        return body, target_mgr, None
+        return body, target_mgr, None, None
 
     if FAST_MANAGER is not None and payload.get("model") == FAST_ALIAS:
         target_mgr = FAST_MANAGER
@@ -569,18 +598,18 @@ def _prepare_translation_request(path_only: str, body: bytes):
             changed = True
 
     cache_key = None
-    active_model = target_mgr.model if target_mgr is not None else None
+    session = target_mgr.session if target_mgr is not None else None
     is_stream = bool(payload.get("stream"))
     if (
         path_only in ("/v1/chat/completions", "/v1/completions")
         and (payload.get("temperature", 0) == 0)
-        and active_model
+        and session
     ):
         if path_only == "/v1/chat/completions":
             key_obj = {
                 "p": path_only,
                 "s": is_stream,
-                "m": active_model,
+                "m": session[1],
                 "messages": payload.get("messages"),
                 "chat_template_kwargs": payload.get("chat_template_kwargs"),
                 "max_tokens": payload.get("max_tokens"),
@@ -590,7 +619,7 @@ def _prepare_translation_request(path_only: str, body: bytes):
             key_obj = {
                 "p": path_only,
                 "s": is_stream,
-                "m": active_model,
+                "m": session[1],
                 "prompt": payload.get("prompt"),
                 "max_tokens": payload.get("max_tokens"),
                 "stop": payload.get("stop"),
@@ -601,7 +630,7 @@ def _prepare_translation_request(path_only: str, body: bytes):
 
     if changed:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    return body, target_mgr, cache_key
+    return body, target_mgr, cache_key, session
 
 
 
@@ -757,12 +786,16 @@ class Handler(BaseHTTPRequestHandler):
         cache_key = None
         cache_state = "bypass"
         cache_slot = None
+        session = None
+        original_body = body
         if method == "POST" and body:
             self._begin_activity(path_only, body)
-            body, target_mgr, cache_key = _prepare_translation_request(path_only, body)
+            body, target_mgr, cache_key, session = _prepare_translation_request(path_only, original_body)
 
         if method == "POST" and path_only.startswith("/v1/") and target_mgr is not None and not target_mgr.is_ready():
             target_mgr.ensure_running()
+            if original_body:  # the model may have changed while waiting: rebuild the key
+                body, target_mgr, cache_key, session = _prepare_translation_request(path_only, original_body)
 
         if cache_key:
             cache_state, cache_slot = CACHE.get_or_wait(cache_key)
@@ -817,7 +850,8 @@ class Handler(BaseHTTPRequestHandler):
             is_sse = "text/event-stream" in content_type.lower()
             if cache_state == "owner" and cache_key and not is_sse:
                 raw = resp.read()
-                CACHE.finish(cache_key, (status, content_type, raw))
+                same_model = target_mgr.session is session
+                CACHE.finish(cache_key, (status, content_type, raw) if same_model else None)
                 cache_state = "done"
                 self._send_bytes(raw, status, content_type, {"X-PLaMo-Cache": "MISS"})
                 self._record_outcome(path_only, status, raw)
@@ -874,7 +908,7 @@ class Handler(BaseHTTPRequestHandler):
                     drop_conn = True
                     self.close_connection = True
                 if record_sse:
-                    if sse_ok and sse_buf and b"[DONE]" in sse_buf:
+                    if sse_ok and sse_buf and b"[DONE]" in sse_buf and target_mgr.session is session:
                         CACHE.finish(cache_key, (status, content_type, bytes(sse_buf)))
                     else:
                         CACHE.finish(cache_key, None)
@@ -981,7 +1015,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
 
             raw_body = json.dumps(req_obj, ensure_ascii=False).encode("utf-8")
-            patched_body, _, cache_key = _prepare_translation_request(endpoint, raw_body)
+            patched_body, _, cache_key, session = _prepare_translation_request(endpoint, raw_body)
             cache_state = "bypass"
             if cache_key:
                 cache_state, cache_slot = CACHE.get_or_wait(cache_key)
@@ -1111,7 +1145,7 @@ class Handler(BaseHTTPRequestHandler):
                 consume_lines(True)
                 final_delta = "".join(delta_parts) if delta_parts else ""
                 if record_sse:
-                    if sse_buf and b"[DONE]" in sse_buf:
+                    if sse_buf and b"[DONE]" in sse_buf and target_mgr.session is session:
                         CACHE.finish(cache_key, (200, ctype, bytes(sse_buf)))
                     else:
                         CACHE.finish(cache_key, None)
@@ -1419,6 +1453,10 @@ def main():
     LLAMA_SPLIT_MODE = args.split_mode
     CACHE_MAX_ENTRIES = max(0, args.cache_size)
     CACHE = TranslationCache(CACHE_DB_FILE if CACHE_MAX_ENTRIES > 0 else None, CACHE_MAX_ENTRIES)
+
+    for name, (folder, fname) in _MODELS.items():  # record today's files before any can be replaced
+        if (HERE / folder / fname).is_file():
+            CACHE.model_tag(name, HERE / folder / fname)
 
     LLAMA_SERVER = find_llama_server(args.llama_server)
     LLAMA_BACKEND = detect_llama_backend(LLAMA_SERVER)
